@@ -1,0 +1,14 @@
+{
+  "name": "@ouro/mail-worker",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ouro.bot/work-protocol": "0.1.0-alpha.1",
+    "postal-mime": "^4.2.1"
+  }
+}

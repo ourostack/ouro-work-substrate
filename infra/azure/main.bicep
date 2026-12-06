@@ -104,6 +104,9 @@ param mailIngressTlsKey string = ''
 @secure()
 param mailIngressTlsCert string = ''
 
+@description('Object id of the ouro-mail-worker service principal: the Cloudflare mail Worker signs in to Azure as it.')
+param mailWorkerPrincipalId string = 'a44aa89f-d958-4c25-bc40-0121632f9cc7'
+
 var prefix = 'ouro-${environmentName}'
 var storageName = toLower(replace('${prefix}${uniqueString(resourceGroup().id)}', '-', ''))
 var blobContributorRoleId = subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
@@ -773,6 +776,17 @@ resource tripControl 'Microsoft.App/containerApps@2024-03-01' = if (!empty(tripC
     mailBlobAccess
     tripContainer
   ]
+}
+
+module mailWorkerAccess 'mail-worker-access.bicep' = {
+  name: 'mail-worker-access'
+  params: {
+    principalId: mailWorkerPrincipalId
+    storageAccountName: storage.name
+    mailContainerName: mailContainer.name
+    emailServiceName: outboundEmailService.name
+    emailDomainName: outboundEmailDomainName
+  }
 }
 
 output containerRegistryName string = registry.name

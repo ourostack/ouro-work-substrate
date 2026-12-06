@@ -716,7 +716,9 @@ export function encryptForMailKey(plaintext: Buffer, publicKeyPem: string, keyId
   const cipher = crypto.createCipheriv("aes-256-gcm", contentKey, iv)
   const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()])
   const authTag = cipher.getAuthTag()
-  const wrappedKey = crypto.publicEncrypt({ key: publicKeyPem, oaepHash: "sha256" }, contentKey)
+  // Name the padding: Node defaults to OAEP, but Cloudflare's workerd defaults to PKCS#1 v1.5 and then ignores
+  // oaepHash, writing a key no reader can unwrap (found 2026-12-06 moving inbound mail to a Worker).
+  const wrappedKey = crypto.publicEncrypt({ key: publicKeyPem, padding: crypto.constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" }, contentKey)
   return {
     algorithm: "RSA-OAEP-SHA256+A256GCM",
     keyId,
@@ -730,6 +732,7 @@ export function encryptForMailKey(plaintext: Buffer, publicKeyPem: string, keyId
 export function decryptMailPayload(payload: EncryptedPayload, privateKeyPem: string): Buffer {
   const contentKey = crypto.privateDecrypt({
     key: privateKeyPem,
+    padding: crypto.constants.RSA_PKCS1_OAEP_PADDING,
     oaepHash: "sha256",
   }, Buffer.from(payload.wrappedKey, "base64"))
   const decipher = crypto.createDecipheriv(

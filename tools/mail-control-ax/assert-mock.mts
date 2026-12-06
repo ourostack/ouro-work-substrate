@@ -10,8 +10,8 @@ if (!LOOPBACK.has(url.hostname)) fail(`${url.hostname} is not loopback. Fix: poi
 
 const response = await fetch(new URL("/health", url), { redirect: "manual", signal: AbortSignal.timeout(5000) }).catch(() => null);
 const health = response?.ok ? ((await response.json()) as { service?: unknown; domain?: unknown }) : null;
-if (health?.service !== "ouro-mail-control" || health.domain !== FIXTURE_DOMAIN) {
-  fail(`${address} is not the test mail-control on ${FIXTURE_DOMAIN}. Fix: start apps/mail-control against a local --store and --registry-domain ${FIXTURE_DOMAIN}.`);
+if (health?.service !== "ouro-mail" || health.domain !== FIXTURE_DOMAIN) {
+  fail(`${address} is not the test mail-control on ${FIXTURE_DOMAIN}. Fix: start tools/mail-control-ax/serve-local.mts with a local --store and --domain ${FIXTURE_DOMAIN}.`);
 }
 process.stdout.write(`mock proven: ${address} is the local test mail-control on ${FIXTURE_DOMAIN}\n`);
 

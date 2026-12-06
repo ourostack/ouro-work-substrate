@@ -39,10 +39,26 @@ jobs:
       - run: npm ci
       - run: npm run test:coverage
 
+  # The mail Worker runs in workerd, not Node. Prove its bundle builds and that mail it seals there opens in Node,
+  # the way the harness reads it (workerd's RSA defaults differ from Node's; see packages/work-protocol/src/mail.ts).
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx --yes wrangler@4.156.2 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker" --config apps/mail-worker/wrangler.jsonc
+      - run: node apps/mail-worker/workerd-check/check.mts
+
   publish-work-protocol:
     needs:
       - test
       - coverage
+      - worker
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
