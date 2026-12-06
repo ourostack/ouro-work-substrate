@@ -1,0 +1,24 @@
+name: MX probe
+# Fails when mx1.ouro.bot:25 stops answering with an SMTP 220 greeting. On 2026-12-02 the live mail-ingress
+# revision was deactivated by hand and nothing noticed for 3.5 days; senders bounced mail instead. A failed run
+# here is the alarm. Recovery: docs/mail-recovery-runbook.md, row "port 25 or STARTTLS failure".
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+  pull_request:
+    paths: [".github/workflows/mx-probe.yml"]
+permissions: {}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Expect a 220 greeting from mx1.ouro.bot:25
+        run: |
+          for attempt in 1 2 3; do
+            greeting="$(timeout 20 bash -c 'exec 3<>/dev/tcp/mx1.ouro.bot/25 && head -n1 <&3 && printf "QUIT\r\n" >&3' | tr -d '\r')" || true
+            if [[ "$greeting" == 220* ]]; then echo "mx1.ouro.bot:25 -> $greeting"; exit 0; fi
+            echo "attempt $attempt: no 220 greeting (got: '${greeting}')"; sleep 20
+          done
+          echo "::error::mx1.ouro.bot:25 gave no SMTP 220 greeting after 3 attempts"; exit 1
