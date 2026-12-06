@@ -8,7 +8,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  // One address: mail.ouro.bot. The harness's mail control URL and the Event Grid subscription both point here.
+  "workers_dev": false,
+  "routes": [{ "pattern": "mail.ouro.bot", "custom_domain": true }],
   "observability": { "enabled": true },
   "vars": {
     "MAIL_DOMAIN": "ouro.bot",
