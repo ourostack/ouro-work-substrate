@@ -37,7 +37,7 @@ Deploy from a machine where `npx wrangler@4.156.2 whoami` shows the Ouro account
 ```bash
 npm ci && npm run build
 npx wrangler@4.156.2 deploy --config apps/mail-worker/wrangler.jsonc --secrets-file /path/outside/repo/mail-worker-secrets.json
-curl -fsS https://ouro-mail.<account-subdomain>.workers.dev/health
+curl -fsS https://mail.ouro.bot/health
 ```
 
 Check a change before deploying:
