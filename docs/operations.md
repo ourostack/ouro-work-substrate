@@ -18,6 +18,41 @@ Current proof deployment:
 - Production MX: `ouro.bot MX 10 mx1.ouro.bot`.
 - Current ingress revision: check `az containerapp revision list --resource-group rg-ouro-work-substrate --name ouro-prod-mail-ingress`.
 
+## Cloudflare Mail Worker
+
+`apps/mail-worker` is the Cloudflare Worker `ouro-mail`. It replaces `mail-ingress` and `mail-control` with one Worker that has two doors:
+
+- `email`: Cloudflare Email Routing hands it each message sent to `*@ouro.bot`. It looks the recipient up in the registry, seals the raw MIME and the parsed private envelope with the mailbox's public key, and writes `raw/`, `messages/`, `message-index/` and `candidates/` blobs to the same `mailroom` container the harness already reads. An unknown recipient gets a permanent `550`. Any storage failure throws, which gives the sender a temporary failure, so they retry and nothing is lost.
+- `fetch`: `GET /health`, `POST /v1/mailboxes/ensure` and `POST /v1/mailboxes/rotate-keys` (bearer token, same request and response as the old mail-control), and `POST /v1/outbound/events/azure-communication-services`, where Event Grid posts ACS delivery reports that update the harness's `outbound/<id>.json` records.
+
+Storage stays in Azure Blob, so the harness and its vault keys need no change. The Worker signs in to Azure as the `ouro-mail-worker` app registration (client id in `apps/mail-worker/wrangler.jsonc`). Its access is declared in `infra/azure/mail-worker-access.bicep`: Storage Blob Data Contributor on `mailroom`, and Contributor on the ACS `ouro.bot` email domain so it can add sender usernames.
+
+The Worker has two secrets, and neither is a mail private key:
+
+- `AZURE_CLIENT_SECRET`: the `ouro-mail-worker` client secret.
+- `MAIL_CONTROL_ADMIN_TOKEN`: the bearer token the harness sends as `workSubstrate.mailControl` in its vault runtime config.
+
+Deploy from a machine where `npx wrangler@4.156.2 whoami` shows the Ouro account. Keep the secrets in a file outside the repo, never in the shell history or a commit:
+
+```bash
+npm ci && npm run build
+npx wrangler@4.156.2 deploy --config apps/mail-worker/wrangler.jsonc --secrets-file /path/outside/repo/mail-worker-secrets.json
+curl -fsS https://ouro-mail.<account-subdomain>.workers.dev/health
+```
+
+Check a change before deploying:
+
+```bash
+npx wrangler@4.156.2 deploy --dry-run --outdir "$TMPDIR/mail-worker" --config apps/mail-worker/wrangler.jsonc
+node apps/mail-worker/workerd-check/check.mts   # mail sealed in workerd must open in Node
+```
+
+Rotate the Azure client secret with `az ad app credential reset --id <client id> --append --display-name <name> --years 2`, redeploy with the new value, then delete the old credential with `az ad app credential delete`.
+
+Roll back a bad Worker version with `npx wrangler@4.156.2 rollback --config apps/mail-worker/wrangler.jsonc`. Mail that failed during a bad deploy got a temporary failure, so its senders retry on their own.
+
+Email Routing for `ouro.bot` sends its catch-all rule to the `ouro-mail` Worker. Changing MX or routing rules is a human-gated DNS action (see Human-Only Gates).
+
 ## Daily Confidence Check
 
 Use this when you just need to know whether the house is standing.

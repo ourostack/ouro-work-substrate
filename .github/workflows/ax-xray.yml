@@ -29,16 +29,15 @@ jobs:
       - name: Check the declarations still generate the committed projections
         run: node tools/ouro-actions/ouro-actions.mts check actions/mail-control.actions.mts actions/generated
 
-      - name: Start mail-control on loopback, against a local store and a made-up domain
+      - name: Start the Worker's mail control on loopback, against a local store and a made-up domain
         run: |
           mkdir -p "$RUNNER_TEMP/xray-home" xray xray-actions
           printf '%s\n' "ax-xray-local-token" > "$RUNNER_TEMP/admin-token"
-          node apps/mail-control/dist/index.js \
+          node tools/mail-control-ax/serve-local.mts \
             --store "$RUNNER_TEMP/mail-store.json" \
             --admin-token-file "$RUNNER_TEMP/admin-token" \
-            --registry-domain ouro.example.test \
-            --allowed-email-domain example.test \
-            --host 127.0.0.1 --port 4317 > "$RUNNER_TEMP/mail-control.log" 2>&1 &
+            --domain ouro.example.test \
+            --port 4317 > "$RUNNER_TEMP/mail-control.log" 2>&1 &
           for attempt in $(seq 1 30); do
             curl -fsS "$MAIL_CONTROL_URL/health" && exit 0
             sleep 1

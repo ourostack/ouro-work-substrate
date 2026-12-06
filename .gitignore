@@ -6,3 +6,5 @@ coverage/
 *.log
 tmp/
 infra/azure/main.json
+.dev.vars
+.wrangler/

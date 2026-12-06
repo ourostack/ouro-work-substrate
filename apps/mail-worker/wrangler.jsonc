@@ -1,0 +1,24 @@
+// The ouro.bot mail Worker. Email Routing's catch-all for ouro.bot sends every message here (`email`), and
+// `ouro connect mail` reaches mail control here (`fetch`). Secrets, set with `wrangler secret put` or the deploy's
+// --secrets-file: AZURE_CLIENT_SECRET (the ouro-mail-worker app registration) and MAIL_CONTROL_ADMIN_TOKEN.
+// Deploy and rollback: docs/operations.md.
+{
+  "name": "ouro-mail",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "MAIL_DOMAIN": "ouro.bot",
+    "AZURE_TENANT_ID": "a32d5dac-917a-4009-ba4b-9e6129bbeb43",
+    "AZURE_CLIENT_ID": "1721339e-2926-4f29-be89-f96103b1cdac",
+    "MAIL_STORAGE_ACCOUNT_URL": "https://ouroprodpe5nvwd7rt3r4.blob.core.windows.net",
+    "MAIL_CONTAINER": "mailroom",
+    "MAIL_REGISTRY_BLOB": "registry/mailroom.json",
+    "ACS_SUBSCRIPTION_ID": "261e0bf1-934d-41ab-9295-229b0d254418",
+    "ACS_RESOURCE_GROUP": "rg-ouro-work-substrate",
+    "ACS_EMAIL_SERVICE": "ouro-prod-email"
+  }
+}
