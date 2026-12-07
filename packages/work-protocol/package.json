@@ -15,12 +15,18 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./contracts/mail-provenance.v1.json": "./contracts/mail-provenance.v1.json"
+    "./contracts/mail-provenance.v1.json": "./contracts/mail-provenance.v1.json",
+    "./schemas/work-protocol.v1.schema.json": "./schemas/work-protocol.v1.schema.json",
+    "./schemas/work-api.v1.openapi.json": "./schemas/work-api.v1.openapi.json",
+    "./fixtures/golden.v1.json": "./fixtures/golden.v1.json",
+    "./fixtures/behavior.v1.json": "./fixtures/behavior.v1.json"
   },
   "files": [
     "dist/",
     "!dist/**/__tests__/",
     "contracts/",
+    "schemas/",
+    "fixtures/",
     "LICENSE"
   ],
   "publishConfig": {
