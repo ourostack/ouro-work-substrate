@@ -1,4 +1,4 @@
-// Tells Slugger when the mx-probe workflow fails, so a dead mx1.ouro.bot doesn't sit unseen in the Actions tab.
+// Tells Slugger when the mx-probe workflow fails, so dead ouro.bot inbound mail doesn't sit unseen in the Actions tab.
 // GitHub can't reach this host, so a launchd job here checks the newest mx-probe run every 10 minutes and, on the
 // first failure of a streak, calls Slugger's report_blocker over `ouro mcp-serve`. It reports once per streak
 // (dedupe key mx1-probe-failing) and resets when a run passes.
@@ -32,7 +32,7 @@ export function decide(run: ProbeRun | undefined, state: AlertState): { action: 
 export function blockerText(run: ProbeRun): string {
   return [
     `Urgency: now. dedupe key: ${DEDUPE_KEY}.`,
-    `mx1.ouro.bot:25 gave no SMTP greeting in the mx-probe run at ${run.createdAt} (${run.url}), so ouro.bot inbound mail is probably down.`,
+    `The mx-probe run at ${run.createdAt} failed (${run.url}): mx1.ouro.bot:25 gave no SMTP greeting, or a probe message to ouro.bot never landed. Inbound mail is probably down; the run's failed job says which.`,
     "First check: does ouro-prod-mail-ingress have an active, running revision? (az containerapp revision list -n ouro-prod-mail-ingress -g rg-ouro-work-substrate --all)",
     "If it was deactivated, reactivate the newest revision with `az containerapp revision activate`. Runbook: docs/operations.md in ourostack/ouro-work-substrate.",
     "This alert sends once per failing streak and resets when a probe passes.",
@@ -78,7 +78,7 @@ async function check(): Promise<void> {
   const run = latestRun()
   const next = decide(run, state)
   if (next.action === "report") await callSlugger("report_blocker", { blocker: blockerText(run!) })
-  if (next.action === "clear") await callSlugger("send_message", { message: `Cleared (${DEDUPE_KEY}): mx1.ouro.bot:25 answered the mx-probe run at ${run!.createdAt} (${run!.url}).` })
+  if (next.action === "clear") await callSlugger("send_message", { message: `Cleared (${DEDUPE_KEY}): ouro.bot took mail again in the mx-probe run at ${run!.createdAt} (${run!.url}).` })
   mkdirSync(HOME_DIR, { recursive: true })
   writeFileSync(stateFile, JSON.stringify(next.state))
   console.log(`${new Date().toISOString()} ${run?.conclusion ?? "no run"}: ${next.action}`)
