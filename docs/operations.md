@@ -18,6 +18,10 @@ Current proof deployment:
 - Production MX: `ouro.bot MX 10 mx1.ouro.bot`.
 - Current ingress revision: check `az containerapp revision list --resource-group rg-ouro-work-substrate --name ouro-prod-mail-ingress`.
 
+`ouro-prod-mail-ingress` is the live MX until Cloudflare Email Routing takes over. Never deactivate its revision, stop it or scale it to zero: with no active revision all inbound `ouro.bot` mail stops, as it did for about 9 hours on 2026-12-06. If `mx-probe` fails, first run `az containerapp revision list --resource-group rg-ouro-work-substrate --name ouro-prod-mail-ingress --all`; if the newest revision is inactive, `az containerapp revision activate --revision <name>` brings it back.
+
+`mx-probe` failures reach Slugger: `tools/mx-probe-alert/alert.mts`, a launchd job on ouroboros-host, checks the newest probe run every 10 minutes and calls Slugger's `report_blocker` once per failing streak (dedupe key `mx1-probe-failing`), then tells him when a probe passes again. Install it with `OURO_FRIEND_ID=<id> node tools/mx-probe-alert/alert.mts install`; its log is in `~/Library/Application Support/ouro-mx-probe-alert/alert.log`.
+
 ## Cloudflare Mail Worker
 
 `apps/mail-worker` is the Cloudflare Worker `ouro-mail`. It replaces `mail-ingress` and `mail-control` with one Worker that has two doors:
