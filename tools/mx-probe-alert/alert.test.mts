@@ -24,5 +24,5 @@ test("no finished run changes nothing", () => {
 test("the blocker says how urgent it is, carries the dedupe key and names the first check", () => {
   const text = blockerText(failed)
   assert.match(text, /^Urgency: now/)
-  assert.ok(text.includes(DEDUPE_KEY) && text.includes(failed.url) && text.includes("revision list"))
+  assert.ok(text.includes(DEDUPE_KEY) && text.includes(failed.url) && text.includes("Email Routing"))
 })

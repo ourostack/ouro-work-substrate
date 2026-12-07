@@ -6,24 +6,7 @@ function readFile(relativePath: string): string {
   return fs.readFileSync(path.resolve(process.cwd(), relativePath), "utf-8")
 }
 
-describe("Deploy Azure workflow production SMTP port contract", () => {
-  it("keeps the production SMTP fallback on public port 25", () => {
-    const workflow = readFile(".github/workflows/deploy-azure.yml")
-    const bicep = readFile("infra/azure/main.bicep")
-
-    expect(workflow).toContain('default: "25"')
-    expect(workflow).toContain("vars.AZURE_MAIL_EXPOSED_SMTP_PORT || '25'")
-    expect(workflow).not.toContain("vars.AZURE_MAIL_EXPOSED_SMTP_PORT || '2525'")
-    expect(bicep).toContain("param mailExposedSmtpPort int = 25")
-  })
-
-  it("documents the repo variable as required production state", () => {
-    const operations = readFile("docs/operations.md")
-
-    expect(operations).toContain("Required for production MX: `AZURE_MAIL_EXPOSED_SMTP_PORT=25`")
-    expect(operations).toContain("Nonstandard exposed SMTP ports are diagnostic-only and must not back an MX record.")
-  })
-
+describe("Deploy Azure workflow outbound mail contract", () => {
   it("keeps outbound ACS email resources and Event Grid delivery reports in the deployable Azure shape", () => {
     const workflow = readFile(".github/workflows/deploy-azure.yml")
     const bicep = readFile("infra/azure/main.bicep")
@@ -46,7 +29,9 @@ describe("Deploy Azure workflow production SMTP port contract", () => {
     expect(bicep).toContain("var outboundEmailDomainId = outboundEmailDomainExists ? outboundEmailDomainExisting!.id : outboundEmailDomain!.id")
     expect(bicep).toContain("outboundEmailDomainVerificationRecords")
     expect(bicep).toContain("outboundDeliveryEventSubscriptionName")
-    expect(bicep).not.toContain("Microsoft.EventGrid/eventSubscriptions@2025-02-15")
+    expect(bicep).toContain("Microsoft.EventGrid/eventSubscriptions@2022-06-15")
+    expect(bicep).toContain("'Microsoft.Communication.EmailDeliveryReportReceived'")
+    expect(bicep).toContain("${mailWorkerUrl}/v1/outbound/events/azure-communication-services")
 
     expect(workflow).toContain("Determine outbound verified-domain link state")
     expect(workflow).toContain("outbound_email_domain_exists")
@@ -60,11 +45,7 @@ describe("Deploy Azure workflow production SMTP port contract", () => {
     expect(workflow).toContain("outboundEmailLinkVerifiedDomain=")
     expect(workflow).toContain("verificationStates")
     expect(workflow).toContain("linked only after DNS verification is complete")
-    expect(workflow).toContain("az eventgrid event-subscription show")
-    expect(workflow).toContain("az eventgrid event-subscription create")
-    expect(workflow).toContain("az eventgrid event-subscription delete")
-    expect(workflow).toContain("Microsoft.Communication.EmailDeliveryReportReceived")
-    expect(workflow).toContain("/v1/outbound/events/azure-communication-services")
+    expect(workflow).toContain("mailWorkerUrl=\"$MAIL_WORKER_URL\"")
 
     expect(operations).toContain("Outbound native-agent mail uses Azure Communication Services Email")
     expect(operations).toContain("ordinary Slugger vault item")

@@ -6,7 +6,7 @@ The architecture should feel like a well-lit workroom. Public services handle pu
 
 ## One Sentence Model
 
-Mail ingress can route and encrypt mail, Mail Control can create routing records, Vault Control can create work accounts, and only the local agent with vault-held keys can read private mail content.
+The mail Worker can route and encrypt mail and create routing records, Vault Control can create work accounts, and only the local agent with vault-held keys can read private mail content.
 
 ## System Map
 
@@ -16,16 +16,16 @@ flowchart LR
   Agent["Ouroboros agent runtime"] --> Sense["Mail sense and bounded tools"]
   Agent --> Vault["Agent vault"]
   Agent --> Mailbox["Ouro Mailbox"]
-  CLI --> MailControl["apps/mail-control"]
+  Senders["Sending mail servers"] --> Routing["Cloudflare Email Routing"]
+  Routing -->|email| Worker["apps/mail-worker"]
+  CLI -->|fetch: mail control| Worker
   CLI --> VaultControl["apps/vault-control"]
-  MailControl --> Registry["Public mail registry in Blob"]
-  Ingress["apps/mail-ingress"] --> Registry
-  Ingress --> Store["Encrypted mail objects in Blob"]
+  Worker --> Registry["Public mail registry in Blob"]
+  Worker --> Store["Encrypted mail objects in Blob"]
   VaultControl --> Vaultwarden["Vaultwarden API"]
   Sense --> Store
   Sense --> Vault
-  Protocol["packages/work-protocol"] --> MailControl
-  Protocol --> Ingress
+  Protocol["packages/work-protocol"] --> Worker
   Protocol --> Sense
 ```
 
@@ -35,9 +35,9 @@ The local Ouroboros harness may keep development stores, mail readers, setup orc
 
 - Agents can receive mail at their native `agent@ouro.bot` address.
 - Delegated human mail enters through explicit source grants such as `test.example.owner.slugger@ouro.bot`.
-- Hosted ingress stores encrypted raw MIME and encrypted parsed private envelopes.
+- The mail Worker stores encrypted raw MIME and encrypted parsed private envelopes. Unknown recipients get a permanent `550`; a storage failure gives the sender a temporary failure so they retry.
 - Private keys live in the owning agent vault, not in the hosted service.
-- Mail Control writes the public registry and returns newly generated private keys exactly once.
+- Mail control writes the public registry and returns newly generated private keys exactly once.
 - Unknown native inbound mail lands in Screener.
 - Discard means "move to a recoverable drawer", not reject or bounce.
 - Vault account creation is authenticated, rate-limited, domain-limited, and designed to avoid logging secrets.
@@ -50,7 +50,7 @@ Hosted and harness workflows use workflow binding files when they need machine-r
 
 ## Mail Control
 
-`apps/mail-control` is the scalable mailbox onboarding path. It owns no durable private keys.
+Mail control is the `fetch` side of `apps/mail-worker` (`POST /v1/mailboxes/ensure`, `POST /v1/mailboxes/rotate-keys`, bearer token). It is the mailbox onboarding path, and it owns no durable private keys.
 
 On each ensure request it:
 
@@ -61,7 +61,7 @@ On each ensure request it:
 5. Returns the mailbox address, delegated alias, public mailbox/source records, hosted registry/blob coordinates, registry revision, and newly generated private keys.
 
 The caller must write those private keys into the owning agent vault before reporting setup complete. A second identical ensure call should be boring: same mailbox, same alias, no new private keys.
-The public records include key ids so the harness can detect vault drift when Mail Control has no one-time private key left to return.
+The public records include key ids so the harness can detect vault drift when mail control has no one-time private key left to return.
 
 ## Mail Data Model
 
@@ -70,7 +70,7 @@ Mail storage has two layers:
 - **Public routing metadata:** agent id, mailbox id, placement, source grant, sender policy decision, timestamps, raw size, raw hash.
 - **Private encrypted payloads:** raw MIME and parsed private envelope, encrypted with the registered public key for the mailbox or delegated source grant.
 
-This keeps hosted ingress capable of routing and storing mail without being able to read mail content.
+This keeps the mail Worker capable of routing and storing mail without being able to read mail content.
 
 ## Placement Model
 
@@ -96,8 +96,7 @@ The caller owns generated passwords and stores them in the agent vault. The cont
 
 The hosted pieces scale independently:
 
-- Mail ingress scales wider for inbound SMTP volume.
-- Mail Control scales modestly because mailbox setup is idempotent and low-volume.
+- The mail Worker scales with Cloudflare: each inbound message and each control request is its own invocation, and Cloudflare's MX takes the SMTP load.
 - Vault Control scales modestly because account creation is rare and sensitive.
 - Blob Storage is the durable mailbox store and public registry backing store.
 

@@ -12,10 +12,11 @@ A change should not be considered production-ready unless these are true:
 - GitHub `CI` passes on the PR.
 - `main` is protected by the `test` status check.
 - The deploy path uses GitHub OIDC, not long-lived Azure secrets.
-- Runtime, infrastructure, and workflow changes merged to `main` deploy only after green CI.
+- Azure runtime, infrastructure, and workflow changes merged to `main` deploy only after green CI.
+- The mail Worker bundles (`wrangler deploy --dry-run`) and mail it seals in workerd opens in Node; both run in CI.
 - Docs-only changes skip Azure rollout.
 - The deployed services expose healthy `/health` endpoints.
-- Mail Control and Mail Ingress agree on mailbox/source-grant counts.
+- The mail Worker's `/health` reports the expected mailbox/source-grant counts.
 - Mailbox ensure is idempotent.
 - New private mail keys are returned exactly once.
 - Hosted mail payloads are encrypted at rest.
@@ -32,8 +33,7 @@ The production proof for Slugger established:
 - Delegated HEY placement: Imbox.
 - Storage: Azure Blob Storage encrypted payload records.
 - Encryption: `RSA-OAEP-SHA256+A256GCM`.
-- Deployment: Azure Container Apps through GitHub Actions and Azure OIDC.
-- SMTP edge: public port `25` mapped to Mail Ingress target port `2525`.
+- Inbound edge: Cloudflare Email Routing into the `ouro-mail` Worker. (The original proof ran on an Azure SMTP Container App; the properties below carried over.)
 
 Future changes do not need to reuse Slugger for every test, but they must preserve the same properties.
 
@@ -42,15 +42,13 @@ Future changes do not need to reuse Slugger for every test, but they must preser
 The system scales by keeping responsibilities separate:
 
 - Blob Storage is durable data and registry backing.
-- Mail Ingress scales for inbound SMTP volume.
-- Mail Control scales for account setup and repair.
+- The mail Worker scales per message and per control request on Cloudflare.
 - Vault Control scales conservatively because account creation is sensitive.
 - Agent-side readers and senses stay in the harness, where private keys and lived context belong.
 
 Before increasing traffic, decide whether the bottleneck is:
 
-- SMTP edge capacity;
-- registry refresh cadence;
+- Worker CPU time or errors;
 - Blob Storage throughput;
 - sender-policy and Screener processing;
 - local agent decryption/read throughput;
@@ -62,7 +60,7 @@ Do not solve a human review bottleneck by giving hosted services more private au
 
 For mail routing changes:
 
-- Prove unknown recipients are rejected.
+- Prove unknown recipients are rejected with a permanent `550` and storage failures throw (temporary failure, sender retries).
 - Prove native and delegated recipients resolve differently.
 - Prove placement is correct.
 - Prove encrypted storage still decrypts with the expected private key.
@@ -77,9 +75,9 @@ For control-plane changes:
 For infra changes:
 
 - Prove Bicep builds locally and in CI.
-- Prove Docker images build in CI.
+- Prove the vault-control Docker image and the mail Worker bundle build in CI.
 - Prove the deploy workflow uses the intended commit SHA.
-- Prove rollback remains available through Container Apps revisions.
+- Prove rollback remains available: Container Apps revisions on Azure, `wrangler rollback` for the Worker.
 
 For docs changes:
 

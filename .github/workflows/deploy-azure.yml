@@ -18,10 +18,6 @@ on:
         description: Azure region
         required: true
         default: eastus2
-      mail_exposed_smtp_port:
-        description: External SMTP port. Production MX uses 25; use nonstandard ports only for diagnostics.
-        required: true
-        default: "25"
 
 permissions:
   contents: read
@@ -47,11 +43,6 @@ jobs:
       AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
       AZURE_LOCATION: ${{ inputs.location || vars.AZURE_LOCATION || 'eastus2' }}
       AZURE_ENVIRONMENT_NAME: ${{ inputs.environment_name || vars.AZURE_ENVIRONMENT_NAME || 'prod' }}
-      AZURE_MAIL_EXPOSED_SMTP_PORT: ${{ inputs.mail_exposed_smtp_port || vars.AZURE_MAIL_EXPOSED_SMTP_PORT || '25' }}
-      AZURE_MAIL_INGRESS_MAX_RECIPIENTS: ${{ vars.AZURE_MAIL_INGRESS_MAX_RECIPIENTS || '100' }}
-      AZURE_MAIL_INGRESS_MAX_CONNECTIONS: ${{ vars.AZURE_MAIL_INGRESS_MAX_CONNECTIONS || '100' }}
-      AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_MAX: ${{ vars.AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_MAX || '120' }}
-      AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_WINDOW_MS: ${{ vars.AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_WINDOW_MS || '60000' }}
       DEPLOY_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
     steps:
       - uses: actions/checkout@v7
@@ -73,12 +64,12 @@ jobs:
           set -euo pipefail
           current_image=""
           deployed_sha=""
-          app_name="ouro-${AZURE_ENVIRONMENT_NAME}-mail-ingress"
+          app_name="ouro-${AZURE_ENVIRONMENT_NAME}-vault-control"
           if [[ -n "${AZURE_RESOURCE_GROUP:-}" ]]; then
             current_image="$(az containerapp show \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$app_name" \
-              --query "properties.template.containers[?name=='mail-ingress'].image | [0]" \
+              --query "properties.template.containers[?name=='vault-control'].image | [0]" \
               -o tsv 2>/dev/null || true)"
           fi
           if [[ "$current_image" == *":"* ]]; then
@@ -198,17 +189,9 @@ jobs:
           acr_name="${{ steps.registry.outputs.acr_name }}"
           acr_login_server="${{ steps.registry.outputs.acr_login_server }}"
           az acr login --name "$acr_name"
-          mail_ingress_image="$acr_login_server/ouro-mail-ingress:${DEPLOY_SHA}"
-          mail_control_image="$acr_login_server/ouro-mail-control:${DEPLOY_SHA}"
           vault_control_image="$acr_login_server/ouro-vault-control:${DEPLOY_SHA}"
-          docker build -f apps/mail-ingress/Dockerfile -t "$mail_ingress_image" .
-          docker build -f apps/mail-control/Dockerfile -t "$mail_control_image" .
           docker build -f apps/vault-control/Dockerfile -t "$vault_control_image" .
-          docker push "$mail_ingress_image"
-          docker push "$mail_control_image"
           docker push "$vault_control_image"
-          echo "mail_ingress_image=$mail_ingress_image" >> "$GITHUB_OUTPUT"
-          echo "mail_control_image=$mail_control_image" >> "$GITHUB_OUTPUT"
           echo "vault_control_image=$vault_control_image" >> "$GITHUB_OUTPUT"
 
       - name: Determine outbound verified-domain link state
@@ -265,18 +248,12 @@ jobs:
         if: steps.deploy_decision.outputs.should_deploy == 'true'
         shell: bash
         env:
-          MAIL_CONTROL_ADMIN_TOKEN: ${{ secrets.MAIL_CONTROL_ADMIN_TOKEN }}
           VAULT_CONTROL_ADMIN_TOKEN: ${{ secrets.VAULT_CONTROL_ADMIN_TOKEN }}
-          MAIL_INGRESS_TLS_KEY: ${{ secrets.MAIL_INGRESS_TLS_KEY }}
-          MAIL_INGRESS_TLS_CERT: ${{ secrets.MAIL_INGRESS_TLS_CERT }}
+          MAIL_WORKER_URL: ${{ vars.MAIL_WORKER_URL }}
         run: |
           set -euo pipefail
-          : "${MAIL_CONTROL_ADMIN_TOKEN:?MAIL_CONTROL_ADMIN_TOKEN secret is required}"
           : "${VAULT_CONTROL_ADMIN_TOKEN:?VAULT_CONTROL_ADMIN_TOKEN secret is required}"
-          if { [[ -n "$MAIL_INGRESS_TLS_KEY" ]] && [[ -z "$MAIL_INGRESS_TLS_CERT" ]]; } || { [[ -z "$MAIL_INGRESS_TLS_KEY" ]] && [[ -n "$MAIL_INGRESS_TLS_CERT" ]]; }; then
-            echo "MAIL_INGRESS_TLS_KEY and MAIL_INGRESS_TLS_CERT must be configured together." >&2
-            exit 1
-          fi
+          : "${MAIL_WORKER_URL:?MAIL_WORKER_URL variable is required (the ouro-mail Worker, see docs/operations.md)}"
           az deployment group create \
             --resource-group "$AZURE_RESOURCE_GROUP" \
             --name "apps-${GITHUB_RUN_ID}" \
@@ -285,95 +262,13 @@ jobs:
               location="$AZURE_LOCATION" \
               environmentName="$AZURE_ENVIRONMENT_NAME" \
               containerRegistryName="${{ steps.registry.outputs.acr_name }}" \
-              mailIngressImage="${{ steps.images.outputs.mail_ingress_image }}" \
-              mailControlImage="${{ steps.images.outputs.mail_control_image }}" \
               vaultControlImage="${{ steps.images.outputs.vault_control_image }}" \
-              mailControlAdminToken="$MAIL_CONTROL_ADMIN_TOKEN" \
               vaultControlAdminToken="$VAULT_CONTROL_ADMIN_TOKEN" \
-              mailExposedSmtpPort="$AZURE_MAIL_EXPOSED_SMTP_PORT" \
-              mailIngressMaxRecipients="$AZURE_MAIL_INGRESS_MAX_RECIPIENTS" \
-              mailIngressMaxConnections="$AZURE_MAIL_INGRESS_MAX_CONNECTIONS" \
-              mailIngressConnectionRateLimitMax="$AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_MAX" \
-              mailIngressConnectionRateLimitWindowMs="$AZURE_MAIL_INGRESS_CONNECTION_RATE_LIMIT_WINDOW_MS" \
               outboundEmailDomainExists="${{ steps.outbound_link_state.outputs.outbound_email_domain_exists }}" \
               outboundEmailLinkVerifiedDomain="${{ steps.outbound_link_state.outputs.outbound_email_link_verified_domain }}" \
-              mailIngressTlsKey="$MAIL_INGRESS_TLS_KEY" \
-              mailIngressTlsCert="$MAIL_INGRESS_TLS_CERT" \
+              mailWorkerUrl="$MAIL_WORKER_URL" \
             --query properties.outputs \
             -o json > apps-outputs.json
-
-      - name: Ensure outbound delivery event subscription
-        if: steps.deploy_decision.outputs.should_deploy == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          communication_service_name="$(jq -r '.outboundCommunicationServiceName.value' apps-outputs.json)"
-          event_subscription_name="$(jq -r '.outboundDeliveryEventSubscriptionName.value' apps-outputs.json)"
-          communication_resource_id="$(az resource show \
-            --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$communication_service_name" \
-            --resource-type Microsoft.Communication/communicationServices \
-            --query id \
-            -o tsv)"
-          mail_control_app="ouro-${AZURE_ENVIRONMENT_NAME}-mail-control"
-          mail_control_fqdn="$(az containerapp show \
-            --resource-group "$AZURE_RESOURCE_GROUP" \
-            --name "$mail_control_app" \
-            --query properties.configuration.ingress.fqdn \
-            -o tsv)"
-          endpoint="https://${mail_control_fqdn}/v1/outbound/events/azure-communication-services"
-          current_endpoint="$(az eventgrid event-subscription show \
-            --source-resource-id "$communication_resource_id" \
-            --name "$event_subscription_name" \
-            --include-full-endpoint-url \
-            --query destination.endpointUrl \
-            -o tsv 2>/dev/null || true)"
-          current_event_types="$(az eventgrid event-subscription show \
-            --source-resource-id "$communication_resource_id" \
-            --name "$event_subscription_name" \
-            --query "join(',', filter.includedEventTypes)" \
-            -o tsv 2>/dev/null || true)"
-          desired_event_types="Microsoft.Communication.EmailDeliveryReportReceived"
-          if [[ -n "$current_endpoint" ]] && [[ "$current_endpoint" != "$endpoint" || "$current_event_types" != "$desired_event_types" ]]; then
-            az eventgrid event-subscription delete \
-              --source-resource-id "$communication_resource_id" \
-              --name "$event_subscription_name"
-            current_endpoint=""
-          fi
-          if [[ -z "$current_endpoint" ]]; then
-            az eventgrid event-subscription create \
-              --source-resource-id "$communication_resource_id" \
-              --name "$event_subscription_name" \
-              --endpoint "$endpoint" \
-              --endpoint-type webhook \
-              --event-delivery-schema eventgridschema \
-              --included-event-types Microsoft.Communication.EmailDeliveryReportReceived \
-              --max-delivery-attempts 30 \
-              --event-ttl 1440 >/dev/null
-          fi
-          final_state="$(az eventgrid event-subscription show \
-            --source-resource-id "$communication_resource_id" \
-            --name "$event_subscription_name" \
-            --query provisioningState \
-            -o tsv)"
-          final_endpoint="$(az eventgrid event-subscription show \
-            --source-resource-id "$communication_resource_id" \
-            --name "$event_subscription_name" \
-            --include-full-endpoint-url \
-            --query destination.endpointUrl \
-            -o tsv)"
-          if [[ "$final_state" != "Succeeded" ]]; then
-            echo "Event Grid delivery subscription state is $final_state, expected Succeeded." >&2
-            exit 1
-          fi
-          {
-            echo "### Outbound delivery events"
-            echo
-            echo "- Communication service: \`$communication_service_name\`"
-            echo "- Event subscription: \`$event_subscription_name\`"
-            echo "- Endpoint: \`$final_endpoint\`"
-            echo "- State: \`$final_state\`"
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show deployment outputs
         if: steps.deploy_decision.outputs.should_deploy == 'true'
