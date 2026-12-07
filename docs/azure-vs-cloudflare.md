@@ -13,10 +13,10 @@ About $6.4 a day, every day, from the first day of the period. Nothing spiked; t
 | Load balancer + public IP, mailroom environment | $17.0 | $21 | Same, for an environment that holds only `ca-ouro-mailroom-proof`. |
 | Postgres Burstable B1ms, friends-relay | $14.0 | $17.5 | Always on. |
 | Postgres Burstable B1ms, vault | $12.4 | $15.5 | Always on. |
-| `ouro-prod-mail-ingress` | $9.3 | $11.6 | min replicas 1, 0.5 vCPU / 1 GiB. |
+| Azure SMTP mail app (since deleted) | $9.3 | $11.6 | min replicas 1, 0.5 vCPU / 1 GiB. |
 | `ouro-prod-friends-relay` | $9.3 | $11.6 | min replicas 1. |
 | Container registries (2) | $7.1 + $3.9 | $13.8 | Basic SKU each. |
-| `mail-control`, `vault-control` | $4.6 each | $5.8 each | min replicas 1, 0.25 vCPU. |
+| Mail control app (since deleted), `vault-control` | $4.6 each | $5.8 each | min replicas 1, 0.25 vCPU. |
 | `ca-ouro-mailroom-proof` | $4.5 | $5.6 | A proof app; no references to it in ourostack code. |
 | `ouro-vault` (Vaultwarden) | $4.5 | $5.6 | |
 | Storage, bandwidth, logs, CIAM, key vaults | ~$6 | ~$7 | |
@@ -27,7 +27,7 @@ Three Container Apps environments, two Postgres servers and two registries is th
 
 | Service | Needs | Cloudflare fit |
 | --- | --- | --- |
-| Mail ingress | Public SMTP on port 25 (MX `mx1.ouro.bot`), encrypted blob storage | Email Routing accepts the mail and hands it to an Email Worker, which can write the encrypted message to R2. It is a rewrite of the SMTP server in `apps/mail-ingress`, not a lift. Cloudflare Containers cannot take inbound port 25. |
+| Inbound mail | Public SMTP on port 25 under a self-managed MX, encrypted blob storage | Email Routing accepts the mail and hands it to an Email Worker, which can write the encrypted message to R2. It is a rewrite of the Azure SMTP server, not a lift. Cloudflare Containers cannot take inbound port 25. |
 | Mail control, vault control, friends relay | Small HTTP services | Workers; fits inside the $5 plan. |
 | Vault (Vaultwarden) | A container, Postgres, a stable disk or database | Containers run Vaultwarden, but have no persistent disk: data needs an external Postgres (Neon or Supabase free tier) or another host. Hyperdrive pools Workers connections and does not help a container. |
 | Postgres (vault, friends relay) | Postgres | Cloudflare has none; D1 is SQLite. Use an external free-tier Postgres, or a SQLite Vaultwarden. |
@@ -50,7 +50,7 @@ Move, in this order, because Azure's floor is the problem rather than its usage:
 
 1. Vault: a Cloudflare Container running Vaultwarden against a free external Postgres, or Vaultwarden on the Mac mini behind a Cloudflare Tunnel (`deploy/unraid` in `ourostack/ouroboros` already installs it). Keep `vault.ouro.bot` as a Cloudflare DNS record so each cutover is a record change and rolls back by changing it back.
 2. Vault control, mail control, friends relay: Workers.
-3. Mail ingress last: Email Routing plus an Email Worker. Change the MX record only after a test message lands, and keep the Azure ingress until then.
+3. Inbound mail last: Email Routing plus an Email Worker. Change the MX record only after a test message lands, and keep the Azure SMTP app until then.
 4. Delete the Azure resource groups after each service has run on Cloudflare for a week.
 
 ## What blocks the move tonight
@@ -70,4 +70,8 @@ Azure was re-enabled and the vault answers (`vault.ouro.bot/alive` 200). Done:
 - Federated credentials for `repo:ourostack/ouro-work-substrate` (`environment:prod` and `ref:refs/heads/main`) added to `id-ourowork-github-prod`; trip-control made optional in Bicep; Deploy Azure is green.
 - Deleted the mailroom `proof` app, its environment (its load balancer, public IP and VNet), the mailroom registry and VNet. Scaled `ouro-desk-hosted` to min 0 (`ourostack/desk` provision.sh updated).
 
-Estimated spend after the trim is about $125-130 a month, under the $150 credit, so the move is not needed for cost. Cloudflare would still need Workers Paid ($5, for Containers), an external Postgres, and a rewrite of mail ingress, with no cost win large enough to justify the risk. Decision: stay on trimmed Azure. Revisit if spend exceeds the credit.
+Estimated spend after the trim is about $125-130 a month, under the $150 credit, so the move is not needed for cost. Cloudflare would still need Workers Paid ($5, for Containers), an external Postgres, and a rewrite of inbound mail, with no cost win large enough to justify the risk. Decision: stay on trimmed Azure. Revisit if spend exceeds the credit.
+
+## Update (2026-12)
+
+Inbound mail and mail control did move, for the mail path rather than cost: `apps/mail-worker` is a Cloudflare Worker behind Email Routing that writes to the existing Azure Blob container (not R2), so the harness needed no change. The Azure SMTP and control apps are deleted. Vault, Vault Control, storage, and ACS outbound mail stay on Azure. See [Operations](operations.md#cloudflare-mail-worker).

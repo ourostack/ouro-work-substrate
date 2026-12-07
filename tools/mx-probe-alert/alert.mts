@@ -32,9 +32,9 @@ export function decide(run: ProbeRun | undefined, state: AlertState): { action: 
 export function blockerText(run: ProbeRun): string {
   return [
     `Urgency: now. dedupe key: ${DEDUPE_KEY}.`,
-    `The mx-probe run at ${run.createdAt} failed (${run.url}): mx1.ouro.bot:25 gave no SMTP greeting, or a probe message to ouro.bot never landed. Inbound mail is probably down; the run's failed job says which.`,
-    "First check: does ouro-prod-mail-ingress have an active, running revision? (az containerapp revision list -n ouro-prod-mail-ingress -g rg-ouro-work-substrate --all)",
-    "If it was deactivated, reactivate the newest revision with `az containerapp revision activate`. Runbook: docs/operations.md in ourostack/ouro-work-substrate.",
+    `The mx-probe run at ${run.createdAt} failed (${run.url}): ouro.bot's MX records are no longer Cloudflare's, or a probe message to ouro.bot never landed. Inbound mail is probably down; the run's failed job says which.`,
+    "First check: is Email Routing still on for ouro.bot, with its catch-all rule sending to the ouro-mail Worker? (Cloudflare dashboard, ouro.bot, Email, Email Routing)",
+    "Then `dig MX ouro.bot +short`, https://mail.ouro.bot/health and `npx wrangler@4.156.2 tail ouro-mail`. Runbook: docs/mail-recovery-runbook.md in ourostack/ouro-work-substrate.",
     "This alert sends once per failing streak and resets when a probe passes.",
   ].join("\n")
 }

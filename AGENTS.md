@@ -43,7 +43,7 @@ If you are here to change code:
 
 If you are here to operate production:
 
-0. Never deactivate, stop or scale down `ouro-prod-mail-ingress` or `ouro-prod-mail-control`. Mail-ingress is the live MX for `ouro.bot` (`mx1.ouro.bot`): with no active revision, every agent's inbound mail stops. On 2026-12-06 an agent deactivated both and mail was down for about 9 hours. They retire only by deleting the apps, after Cloudflare Email Routing holds the MX. If they look idle or costly, tell Slugger instead.
+0. Never turn off Email Routing for `ouro.bot` or change its catch-all rule away from the `ouro-mail` Worker. It is the only way mail reaches `ouro.bot`: on 2026-12-06 the old Azure MX was switched off by hand and mail was down for about 9 hours. If something there looks wrong, tell Slugger instead.
 1. Start in `docs/operations.md`.
 2. Verify GitHub Actions before touching Azure by hand.
 3. Prefer rerunning the deploy workflow over local one-off deployments.
@@ -62,8 +62,7 @@ If you are here to operate production:
 ## Repo Map
 
 - `packages/work-protocol`: the shared language. If a concept crosses service/runtime boundaries, it probably starts here.
-- `apps/mail-ingress`: public-facing SMTP edge and encrypted mail storage.
-- `apps/mail-control`: authenticated mailbox and source-grant provisioning.
+- `apps/mail-worker`: the Cloudflare Worker `ouro-mail`. It takes inbound mail from Email Routing, seals it into encrypted Blob storage, and serves authenticated mailbox and source-grant provisioning.
 - `tools/mail-control-ax`: the agent door to mail-control, declared in `actions/` and checked by the Ouro AX X-ray.
 - `apps/vault-control`: authenticated vault account creation.
 - `infra/azure`: the deployable Azure shape.

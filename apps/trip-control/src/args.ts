@@ -1,6 +1,6 @@
-// CLI arg parser for ouro-trip-control. Mirrors the shape of mail-control's
-// args parser: explicit named flags only, no env var fallback for the durable
-// contract (env vars are short-lived; flags are auditable in the deploy spec).
+// CLI arg parser for ouro-trip-control: explicit named flags only, no env var
+// fallback for the durable contract (env vars are short-lived; flags are
+// auditable in the deploy spec).
 
 export interface TripControlArgs {
   storePath?: string
