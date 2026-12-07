@@ -1,7 +1,13 @@
 name: MX probe
-# Fails when mx1.ouro.bot:25 stops answering with an SMTP 220 greeting. On 2026-12-02 the live mail-ingress
-# revision was deactivated by hand and nothing noticed for 3.5 days; senders bounced mail instead. A failed run
-# here is the alarm. Recovery: docs/mail-recovery-runbook.md, row "port 25 or STARTTLS failure".
+# Fails when ouro.bot stops taking inbound mail. On 2026-12-02 the live mail-ingress revision was deactivated by hand
+# and nothing noticed for 3.5 days; senders bounced mail instead. A failed run here is the alarm, and
+# tools/mx-probe-alert tells Slugger. Recovery: docs/mail-recovery-runbook.md.
+#
+# greeting: mx1.ouro.bot:25 answers with SMTP 220 (goes when Cloudflare Email Routing replaces mx1).
+# round-trip: a real message sent through Azure Communication Services to the probe mailbox lands in the mailroom
+#   container. That proves whichever path carries ouro.bot mail, Azure today and Cloudflare after the cutover.
+#   The probe mailbox, mailcheck-20261207@ouro.bot, is a throwaway made when the mail Worker went live; nobody
+#   holds its private key and nobody reads it. The probe only checks that its index entry appears.
 on:
   schedule:
     - cron: "*/30 * * * *"
@@ -10,7 +16,7 @@ on:
     paths: [".github/workflows/mx-probe.yml"]
 permissions: {}
 jobs:
-  probe:
+  greeting:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -22,3 +28,50 @@ jobs:
             echo "attempt $attempt: no 220 greeting (got: '${greeting}')"; sleep 20
           done
           echo "::error::mx1.ouro.bot:25 gave no SMTP 220 greeting after 3 attempts"; exit 1
+
+  round-trip:
+    # Azure trusts this repo's main branch, not pull requests, so a PR run checks only the greeting.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      id-token: write
+    env:
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      PROBE: mailcheck-20261207
+    steps:
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Send a message to the probe mailbox and wait for it to land
+        run: |
+          set -euo pipefail
+          umask 077
+          comm="ouro-${{ vars.AZURE_ENVIRONMENT_NAME || 'prod' }}-communication"
+          account="$(az storage account list -g "$RG" --query "[0].name" -o tsv)"
+          connection="$(az communication list-key -g "$RG" -n "$comm" --query primaryConnectionString -o tsv)"
+          key="$(az storage account keys list -g "$RG" -n "$account" --query "[0].value" -o tsv)"
+          echo "::add-mask::$connection"
+          echo "::add-mask::$key"
+          sent_ms="$(( $(date -u +%s) * 1000 ))"
+          az communication email send --connection-string "$connection" \
+            --sender "$PROBE@ouro.bot" --to "$PROBE@ouro.bot" \
+            --subject "Inbound mail probe $(date -u +%FT%TZ)" --text "Inbound mail probe from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --wait-until started -o none
+          # Index entries sort newest first: their name starts with 9999999999999 minus the received time in ms.
+          for _ in $(seq 1 30); do
+            newest="$(az storage blob list --account-name "$account" --account-key "$key" -c mailroom \
+              --prefix "message-index/$PROBE/" --num-results 1 --query "[0].name" -o tsv 2>/dev/null || true)"
+            sort_key="${newest#"message-index/$PROBE/"}"; sort_key="${sort_key%%__*}"
+            if [[ "$sort_key" =~ ^[0-9]{13}$ ]]; then
+              received_ms="$(( 9999999999999 - 10#$sort_key ))"
+              if (( received_ms >= sent_ms - 60000 )); then
+                echo "landed $(( (received_ms - sent_ms) / 1000 ))s after sending: $newest"; exit 0
+              fi
+            fi
+            sleep 10
+          done
+          echo "::error::a probe message sent to $PROBE@ouro.bot did not land in the mailroom container within 5 minutes"; exit 1
