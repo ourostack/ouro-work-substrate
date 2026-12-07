@@ -1,0 +1,176 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Ouro Work hosted API",
+    "version": "1.0.0",
+    "description": "HTTP surface of the hosted work substrate (mail-control, trip-control, and the health body of the retired Azure mail-ingress). Every body schema is a $defs entry of work-protocol.v1.schema.json, the single source of truth shared by the TypeScript package and the Rust crate."
+  },
+  "servers": [{ "url": "https://example.invalid", "description": "Placeholder; each service is deployed per environment." }],
+  "components": {
+    "securitySchemes": {
+      "adminBearer": { "type": "http", "scheme": "bearer", "description": "Admin token for the control plane." }
+    },
+    "responses": {
+      "Error": {
+        "description": "Validation (400), auth (401), size (413) or rate-limit (429) failure.",
+        "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/ErrorResponse" } } }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Service health; each service answers with its own body (mail-control, trip-control or the retired mail-ingress).",
+        "responses": {
+          "200": {
+            "description": "Healthy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    { "$ref": "work-protocol.v1.schema.json#/$defs/MailIngressHealthResponse" },
+                    { "$ref": "work-protocol.v1.schema.json#/$defs/MailControlHealthResponse" },
+                    { "$ref": "work-protocol.v1.schema.json#/$defs/TripControlHealthResponse" }
+                  ]
+                }
+              }
+            }
+          },
+          "503": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/mailboxes/ensure": {
+      "post": {
+        "operationId": "ensureMailbox",
+        "summary": "Create or fetch an agent's native mailbox and, optionally, a delegated source grant.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/MailboxEnsureRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Ensured.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/MailboxEnsureResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/mailboxes/rotate-keys": {
+      "post": {
+        "operationId": "rotateMailboxKeys",
+        "summary": "Rotate the private key of a mailbox and/or source grant; the new private key is returned once.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/MailboxRotateKeysRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/MailboxEnsureResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/outbound/events/azure-communication-services": {
+      "post": {
+        "operationId": "recordOutboundDeliveryEvents",
+        "summary": "Event Grid webhook for outbound delivery reports; also answers the subscription validation handshake.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Subscription validation handshake.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridResponse" } } }
+          },
+          "202": {
+            "description": "Delivery reports accepted.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridResponse" } } }
+          },
+          "503": { "$ref": "#/components/responses/Error" },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/ledgers/ensure": {
+      "post": {
+        "operationId": "ensureTripLedger",
+        "summary": "Create or fetch an agent's trip ledger; the private key is returned once.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/LedgerEnsureRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Ensured.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/LedgerEnsureResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/trips/upsert": {
+      "post": {
+        "operationId": "upsertTrip",
+        "summary": "Store an encrypted TripRecord. The service never sees plaintext trip facts.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripUpsertRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripUpsertResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/trips/get": {
+      "post": {
+        "operationId": "getTrip",
+        "summary": "Fetch one encrypted TripRecord.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripGetRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Found.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripGetResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/v1/trips/list": {
+      "post": {
+        "operationId": "listTrips",
+        "summary": "List an agent's trip ids.",
+        "security": [{ "adminBearer": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripListRequest" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Listed.",
+            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/TripListResponse" } } }
+          },
+          "default": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    }
+  }
+}

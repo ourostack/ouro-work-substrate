@@ -1,0 +1,702 @@
+{
+  "description": "Synthetic RSA-OAEP vectors shared by the TypeScript and Rust test suites. The key exists only for these tests and protects nothing. Also carries the behavior vectors (auth-failure quarantine ordering, address normalization, threading headers) both suites assert.",
+  "key": {
+    "keyId": "mail_vector_key",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEArgHVkZb3RSCq5OR0+B8+\nf1QAKNdF2Sdp+eixM9IcHSaoC0bpvyBPThjOSAs8T49OZixYbi/siC/5f8CtzVQ+\na95YfWRMYls5KfHNSXthElfJF7inXl0ua9BwQ6malrtSwr4lhcrLYfwF6gBH/aPK\nNNAgLdLDHCkdmijCxXIciBkwJfn+s4WOKQCl19HJ5U9YKwGvfK6Z3HmERImkwzPz\nn4o+uYX7HVU5vo5KI89ii/cfF1kcP91naKcBq9ir2ZrDwYVtUixL5QVL4uVj2BHp\nQOxzl+CPDfJSzw2nTaq6NSEZtWB67G2x08CWF0SVZvFbSXjbe5MlIfI9h7HX3NG0\n3wIDAQAB\n-----END PUBLIC KEY-----\n",
+    "privateKeyPkcs8DerBase64": "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCuAdWRlvdFIKrk5HT4Hz5/VAAo10XZJ2n56LEz0hwdJqgLRum/IE9OGM5ICzxPj05mLFhuL+yIL/l/wK3NVD5r3lh9ZExiWzkp8c1Je2ESV8kXuKdeXS5r0HBDqZqWu1LCviWFysth/AXqAEf9o8o00CAt0sMcKR2aKMLFchyIGTAl+f6zhY4pAKXX0cnlT1grAa98rpnceYREiaTDM/Ofij65hfsdVTm+jkojz2KL9x8XWRw/3WdopwGr2KvZmsPBhW1SLEvlBUvi5WPYEelA7HOX4I8N8lLPDadNqro1IRm1YHrsbbHTwJYXRJVm8VtJeNt7kyUh8j2Hsdfc0bTfAgMBAAECggEAIkKTMbSnH9G0RBflHdtM+1XnKCNmicB0YbOafCkAxw6O5JWEPVDXvHku2El6CPIezggqKxu9dvz3I1uk/Ln7BlMDWkDutyjd4u/MawzjSnDFU6nULkSreKfUCsZwfQAJ5fT5P1Pz4ml0IqQGiJ6AmBBoXY1TRA6mWO1wl96FVphH4UNDbkgGBAcoN7ENifaHOL5xWVSB2aQXeAvdJzWJVKhw7hlIpJqonSYO20hfhqB0vTDzfaXIhwVWOz4HWqX/4Dex/FzfqHhSNiZGORabRj5ac/IJ7v0OzEra4bam+Oz3arEr5TPSc+yI+/jedSeSDxKzcBs/8LPTo6SsMICBBQKBgQDULF2DQr5tGEg1J/HbIsyMy96i4oLboQxZhsRIl+HR8+RuANYsdtpy5uNcICwiFkdodMBupM6UpEB6XEks5pnC+21KT156D17e+3XciifAVl+onMZyuvMJho8YUN7ogAKMHYlWsxPDBFRduS7Xb3wTDMmTMkbCOJmizur1WH/9bQKBgQDR80J+9g+gg4TNhPdeWOI4GNeOy0bUmStqmib8lKfCI5oyjzzVAtjAovDLcmhNYpxphAooLDLl6pCLNSsx6yZ9Suivtkuhxrssi4dymr8wpY4obeTai6jCmuy+ffN+oLIaaUuEy7GSNEH0KzgbCJvgNx1ShwFzjEX6aJ5qWFdH+wKBgCMzbRxO4XsGEUzIYMbjgh5F4J0TiXRYxsy/oCcPE8caeKaLev0LhviTN9tb9xZ8rcI1xItWynM8wPnL/9P0OkRwJFS00E7d5/aEr6w0O54cdmhqAj6cp5/H9EurdyAJxOJsMBHzSe8L89dM1umlNGeQsoy6RaUJcOvi+nZUBYANAoGBAMQIuJkllhfRVco0kmk04x1wDK3XHm7aChECmM6U20NJzOvSlQFsJAlS2zWLwNoo7lUTpgw2oNvPNmHVJlz47TpmHHgc5efLUO/Z5IHc/hIlM2SKn/p0FwKGd/GyVw5wa3x/vrTjIQ2b381mIYAUfL9Rlv588pz6aEjVML2peO3LAoGAERoJBMoBeRGxWrvgapZ5lLxNeZnxKf42d6g3/YgM6rJJgGSOHeVVxZugR1qMg16iJuB+i7C4eA/6D8rAIeZmGFAHr0BBPH/v5d1TsFc2TqOSyvfNxU/jkbvkHkxPWI3HmfPpOWu+vJN6kIrFZZa1JCWPw8GZB8rF4yHN9LD8tKY="
+  },
+  "plaintext": "Ouro Work cross-language vector: h\u00e9llo \u2713",
+  "tsSealed": {
+    "algorithm": "RSA-OAEP-SHA256+A256GCM",
+    "keyId": "mail_vector_key",
+    "wrappedKey": "RSpQojeOyOBDyvSrtXmNlvA6yc2XgxYmRmBee4dWKN6UfSBja0BM9mDgdi5pIyy9fhgrt9Kr2MW2LBTf2kXbs4MGm0lNm5fmWe1NLWV+10+ITIjQFqOEzEup253OVFTpQVx3LKC0Xpmt1OTKXo9/BRRWZZsD9hFcWrzwjSOU03G8EjIFwjLc5yWq8NeTngMlVuDJW2HkXmmXnE9rgLWIdDSE1aa3xmoSAxi8vxGSo3ZuTima4I8e4+Hfu8P34lyuMNhlD/X4RBGg4MPJY4tc9YBOpCx4wGdfLLckHoIDxxvUzVMjFq6Tk0cQ4Efdqd54+mJU3NIZKYJr6UnzP45jgQ==",
+    "iv": "vdkPJO53yixVVp3E",
+    "authTag": "PdMgbWdxKZFwnkqk8R5Zcg==",
+    "ciphertext": "h1TZIW2jl022eF+VTs5YRx6gbYIAA1OSP77/cB1lpRYD7UtMeXOyJAw0dw=="
+  },
+  "rustSealed": {
+    "algorithm": "RSA-OAEP-SHA256+A256GCM",
+    "keyId": "mail_vector_key",
+    "wrappedKey": "VzDekM+zD+a3hbZyxXd2UnAKFsA1FViOcqZ8ffRWLfAi/R3uhn7TzcqR8F57ciMLxAWFzT5FA1bFT3Lv5TzKxhyAy8x3efo5EUI/zDQz/ZxXl8/Wuuf8fU2AZ01uH2rrqTcynFtSb30lw5mgFO62vzD6Io2yipGlww6OUn1ADI2s4bQmSM703O1G5H6/IbNk5+f9AlvQ1Ml71gvWr4q2CYSCZhf3Vq1RPgfiSsOQ1fP5JFXlp+leuXgvxeCjJZtQlKMnW2zv8eAEpFaNkqf1roqicUMt4JQU2wQmiOnt8A39SpYgHNvMTilE0HxvsSI7k9ncCXeuHnaEu/75exHFHQ==",
+    "iv": "evWpZiJGs6EFsDQq",
+    "authTag": "Mm5LJP1wi+Zr+Nwm51+7GQ==",
+    "ciphertext": "1KSlMFNmU4ViHePNTGztxEwpMoHrkHbK8o6foTySE+Wyx/iThYXIG8Cy8g=="
+  },
+  "pkcs1V15Wrapped": {
+    "algorithm": "RSA-OAEP-SHA256+A256GCM",
+    "keyId": "mail_vector_key",
+    "wrappedKey": "fPGTj7bgR5yW6kTxZL6xinOk9lA/X9QrBXt7vhUOtoAhPAGw1XX/aGVAr5ZrLhTNiA2mRnZ5ARQVTyZ57jNYjR1LSBICec4fnQ/lJ1XsMIedesp4/CznhlSgZtGx8nzlhoisiFWtQQTQI4gC7ZQ65WNF0ZakiG3KwCkTutvnGjJwN2DorajBRUoNXsGU2jBTb8IDApqvByVpwju5q5M5hoaTJYwuiBo9/kubCGQmiUmSOJdeKPvNa1h5EUun0HRSgfCELUjdmsV6UUmwFocUQbKflMZ4qoY18VXSJFCg7k8Et3460iUThS3DG/SLPNi7NlppqZ1Iiaz3bjPBD8hJUw==",
+    "iv": "GHMPqc4wAyyDjU/Q",
+    "authTag": "1XYurFG2qvp0rVOGeojKwg==",
+    "ciphertext": "5t2EIAsPKmQQNU43VOucEgAC4cKGagbwTSyfoB/Q1VbN8nKmzN7V8Ilq6Q=="
+  },
+  "classification": [
+    {
+      "name": "native-dmarc-fail-beats-allow-policy",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_allow",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "quarantine",
+        "trustReason": "mail authentication failed",
+        "candidate": false,
+        "authentication": {
+          "spf": "pass",
+          "dkim": "pass",
+          "dmarc": "fail",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "pass",
+        "dkim": "pass",
+        "dmarc": "fail",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-spf-and-dkim-fail-beats-allow-policy",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_allow",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "quarantine",
+        "trustReason": "mail authentication failed",
+        "candidate": false,
+        "authentication": {
+          "spf": "fail",
+          "dkim": "fail",
+          "dmarc": "pass",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "fail",
+        "dkim": "fail",
+        "dmarc": "pass",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-spf-fail-alone-is-not-a-failure",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "screener",
+        "trustReason": "native agent mailbox sender needs screener decision",
+        "candidate": true,
+        "authentication": {
+          "spf": "fail",
+          "dkim": "pass",
+          "dmarc": "pass",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "fail",
+        "dkim": "pass",
+        "dmarc": "pass",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-dkim-fail-alone-is-not-a-failure",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_allow",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "imbox",
+        "trustReason": "sender policy p_allow: r",
+        "candidate": false,
+        "authentication": {
+          "spf": "pass",
+          "dkim": "fail",
+          "dmarc": "none",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "pass",
+        "dkim": "fail",
+        "dmarc": "none",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "delegated-auth-failure-keeps-grant-placement",
+      "resolved": {
+        "address": "owner.forwarder.example-agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "delegated",
+        "compartmentId": "grant_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "imbox",
+        "ownerEmail": "owner@example.test",
+        "source": "forwarder",
+        "grantId": "grant_1"
+      },
+      "senderPolicies": [],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "imbox",
+        "trustReason": "delegated source grant forwarder",
+        "candidate": false,
+        "authentication": {
+          "spf": "fail",
+          "dkim": "fail",
+          "dmarc": "fail",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "fail",
+        "dkim": "fail",
+        "dmarc": "fail",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-allow-policy-with-passing-auth",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_allow",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "Friend <FRIEND@example.test>",
+      "expected": {
+        "placement": "imbox",
+        "trustReason": "sender policy p_allow: r",
+        "candidate": false,
+        "authentication": {
+          "spf": "pass",
+          "dkim": "pass",
+          "dmarc": "pass",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "pass",
+        "dkim": "pass",
+        "dmarc": "pass",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-discard-policy",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_discard",
+          "agentId": "example-agent",
+          "scope": "native",
+          "match": {
+            "kind": "domain",
+            "value": "@Example.Test"
+          },
+          "action": "discard",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "discarded",
+        "trustReason": "sender policy p_discard: r",
+        "candidate": false
+      }
+    },
+    {
+      "name": "native-quarantine-policy",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_quarantine",
+          "agentId": "example-agent",
+          "scope": "source:forwarder",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "quarantine",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        },
+        {
+          "schemaVersion": 1,
+          "policyId": "p_q2",
+          "agentId": "example-agent",
+          "scope": "native",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "quarantine",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "quarantine",
+        "trustReason": "sender policy p_q2: r",
+        "candidate": false
+      }
+    },
+    {
+      "name": "thread-policy-never-matches-a-sender",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_thread",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "thread",
+            "value": "<t@example.test>"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "screener",
+        "trustReason": "native agent mailbox sender needs screener decision",
+        "candidate": true
+      }
+    },
+    {
+      "name": "source-scoped-policy-applies-to-matching-grant",
+      "resolved": {
+        "address": "owner.forwarder.example-agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "delegated",
+        "compartmentId": "grant_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "imbox",
+        "ownerEmail": "owner@example.test",
+        "source": "forwarder",
+        "grantId": "grant_1"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_src",
+          "agentId": "example-agent",
+          "scope": "source:forwarder",
+          "match": {
+            "kind": "source",
+            "value": "forwarder"
+          },
+          "action": "discard",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "discarded",
+        "trustReason": "sender policy p_src: r",
+        "candidate": false
+      }
+    },
+    {
+      "name": "policy-for-another-agent-is-ignored",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_allow",
+          "agentId": "other-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "screener",
+        "trustReason": "native agent mailbox sender needs screener decision",
+        "candidate": true
+      }
+    },
+    {
+      "name": "no-authentication-is-not-a-failure",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "screener",
+        "trustReason": "native agent mailbox sender needs screener decision",
+        "candidate": true
+      }
+    },
+    {
+      "name": "native-discard-policy-with-passing-auth",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_discard",
+          "agentId": "example-agent",
+          "scope": "native",
+          "match": {
+            "kind": "domain",
+            "value": "@Example.Test"
+          },
+          "action": "discard",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "discarded",
+        "trustReason": "sender policy p_discard: r",
+        "candidate": false,
+        "authentication": {
+          "spf": "pass",
+          "dkim": "pass",
+          "dmarc": "pass",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "pass",
+        "dkim": "pass",
+        "dmarc": "pass",
+        "arc": "none"
+      }
+    },
+    {
+      "name": "native-quarantine-policy-with-passing-auth",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_quarantine",
+          "agentId": "example-agent",
+          "scope": "source:forwarder",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "quarantine",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        },
+        {
+          "schemaVersion": 1,
+          "policyId": "p_q2",
+          "agentId": "example-agent",
+          "scope": "native",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "quarantine",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test",
+      "expected": {
+        "placement": "quarantine",
+        "trustReason": "sender policy p_q2: r",
+        "candidate": false,
+        "authentication": {
+          "spf": "pass",
+          "dkim": "pass",
+          "dmarc": "pass",
+          "arc": "none"
+        }
+      },
+      "authentication": {
+        "spf": "pass",
+        "dkim": "pass",
+        "dmarc": "pass",
+        "arc": "none"
+      }
+    }
+  ],
+  "normalizeMailAddress": {
+    "valid": [
+      [
+        "Friend@Example.Test",
+        "friend@example.test"
+      ],
+      [
+        "<friend@example.test>",
+        "friend@example.test"
+      ],
+      [
+        "Friend Name <Friend@Example.Test>",
+        "friend@example.test"
+      ],
+      [
+        "  a.b+c@sub.example.test  ",
+        "a.b+c@sub.example.test"
+      ]
+    ],
+    "invalid": [
+      "not-an-email",
+      "a@b",
+      "@example.test",
+      "a@@example.test",
+      "",
+      "a b@c"
+    ]
+  },
+  "threadingHeaders": [
+    {
+      "name": "blank",
+      "input": {},
+      "expected": {}
+    },
+    {
+      "name": "string-references",
+      "input": {
+        "inReplyTo": " <a@x.test> ",
+        "references": "<a@x.test>  <b@x.test>\n<c@x.test>"
+      },
+      "expected": {
+        "inReplyTo": "<a@x.test>",
+        "references": [
+          "<a@x.test>",
+          "<b@x.test>",
+          "<c@x.test>"
+        ]
+      }
+    },
+    {
+      "name": "array-references-drop-blanks",
+      "input": {
+        "inReplyTo": "   ",
+        "references": [
+          "<a@x.test>",
+          "  ",
+          ""
+        ]
+      },
+      "expected": {
+        "references": [
+          "<a@x.test>"
+        ]
+      }
+    }
+  ]
+}

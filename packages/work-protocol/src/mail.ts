@@ -57,6 +57,7 @@ export type MailAutonomyDecisionCode =
   | "recipient-limit-exceeded"
   | "autonomous-rate-limit"
   | "delegated-send-as-human-not-authorized"
+  | "send-authority-not-agent-native"
   | "agent-mismatch"
   | "native-mailbox-mismatch"
   | "draft-not-sendable"
@@ -289,6 +290,8 @@ export interface EncryptedPayload {
 
 export interface PrivateMailEnvelope {
   messageId?: string
+  inReplyTo?: string
+  references?: string[]
   from: string[]
   to: string[]
   cc: string[]
@@ -309,8 +312,13 @@ export interface MailIngestProvenance {
   attentionSuppressed?: boolean
 }
 
+/** Hosted storage always seals the private envelope (`encrypted`); the harness's local cache may hold it opened (`plaintext`). */
+export type StoredMailBodyForm = "plaintext" | "encrypted"
+
 export interface StoredMailMessage {
   schemaVersion: 1
+  /** Absent on messages stored before the field existed; absent means `encrypted`. */
+  bodyForm?: "encrypted"
   id: string
   agentId: string
   mailboxId: string
@@ -331,6 +339,14 @@ export interface StoredMailMessage {
   ingest: MailIngestProvenance
   receivedAt: string
 }
+
+/** The harness-side cache form of a stored message: the private envelope is held opened instead of sealed. */
+export interface StoredMailMessagePlaintext extends Omit<StoredMailMessage, "bodyForm" | "privateEnvelope"> {
+  bodyForm: "plaintext"
+  private: PrivateMailEnvelope
+}
+
+export type AnyStoredMailMessage = StoredMailMessage | StoredMailMessagePlaintext
 
 export interface MailProvenanceDescriptor {
   mailboxRole: MailboxRole
@@ -519,8 +535,11 @@ export function evaluateNativeMailSendPolicy(input: EvaluateNativeMailSendPolicy
   if (input.draft.status !== "draft") {
     return blocked("draft-not-sendable", `Draft ${input.draft.id} is already ${input.draft.status}`)
   }
-  if (input.draft.mailboxRole === "delegated-human-mailbox" || input.draft.ownerEmail || input.draft.source || input.draft.sendAuthority !== "agent-native") {
+  if (input.draft.mailboxRole === "delegated-human-mailbox" || input.draft.ownerEmail || input.draft.source) {
     return blocked("delegated-send-as-human-not-authorized", "Delegated human mail does not grant send-as-human authority")
+  }
+  if (input.draft.sendAuthority !== "agent-native") {
+    return blocked("send-authority-not-agent-native", "Only the agent's native mailbox can send")
   }
   if (safeAddressPart(input.draft.agentId) !== input.policy.agentId) {
     return blocked("agent-mismatch", `Draft belongs to ${input.draft.agentId}, not ${input.policy.agentId}`)
@@ -819,6 +838,21 @@ export function describeMailProvenance(message: Pick<StoredMailMessage, "agentId
   }
 }
 
+/** Normalizes the In-Reply-To and References headers into the envelope's threading fields, dropping blanks. */
+export function mailThreadingHeaders(input: {
+  inReplyTo?: string
+  references?: string | string[]
+}): Pick<PrivateMailEnvelope, "inReplyTo" | "references"> {
+  const inReplyTo = input.inReplyTo?.trim()
+  const references = (Array.isArray(input.references) ? input.references : (input.references ?? "").split(/\s+/))
+    .map((value) => value.trim())
+    .filter(Boolean)
+  return {
+    ...(inReplyTo ? { inReplyTo } : {}),
+    ...(references.length > 0 ? { references } : {}),
+  }
+}
+
 export function snippetText(text: string): string {
   const compact = text.replace(/\s+/g, " ").trim()
   return compact.length > SNIPPET_LIMIT ? `${compact.slice(0, SNIPPET_LIMIT - 3)}...` : compact
@@ -872,6 +906,7 @@ export function buildStoredMailMessage(input: {
   const receivedAt = (input.receivedAt ?? new Date()).toISOString()
   const message: StoredMailMessage = {
     schemaVersion: 1,
+    bodyForm: "encrypted",
     id,
     agentId: input.resolved.agentId,
     mailboxId: input.resolved.mailboxId,
@@ -1137,12 +1172,29 @@ function policyMatchApplies(policy: MailSenderPolicyRecord, sender: string, reso
   return false
 }
 
+/** A DMARC failure, or SPF and DKIM both failing, is an authentication failure. */
+export function mailAuthenticationFailed(authentication?: MailAuthenticationSummary): boolean {
+  if (!authentication) return false
+  return authentication.dmarc === "fail" || (authentication.spf === "fail" && authentication.dkim === "fail")
+}
+
 export function classifyResolvedMailPlacement(input: {
   registry: MailroomRegistry
   resolved: ResolvedMailAddress
   sender: string
   authentication?: MailAuthenticationSummary
 }): MailClassification {
+  // Native mail that fails authentication is quarantined before any sender policy is read, so a spoofed
+  // address cannot ride an allow policy into the imbox. Delegated mail arrives forwarded, which breaks SPF
+  // by design, so it keeps its grant's placement.
+  if (input.resolved.compartmentKind === "native" && mailAuthenticationFailed(input.authentication)) {
+    return {
+      placement: "quarantine",
+      trustReason: "mail authentication failed",
+      candidate: false,
+      authentication: input.authentication,
+    }
+  }
   const policy = (input.registry.senderPolicies ?? []).find((candidate) =>
     policyScopeApplies(candidate, input.resolved) &&
     policyMatchApplies(candidate, input.sender, input.resolved))

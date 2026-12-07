@@ -1,0 +1,840 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.ouroboros.bot/work-protocol/v1/work-protocol.schema.json",
+  "title": "Ouro Work protocol v1",
+  "description": "Canonical wire contract between the Ouro harness and the hosted work substrate. Every definition lives under $defs; validate against '<$id>#/$defs/<Name>'. Additive changes keep v1; a breaking change ships as work-protocol.v2.schema.json.",
+  "$defs": {
+    "IsoTimestamp": { "type": "string", "format": "date-time" },
+    "NonEmptyString": { "type": "string", "minLength": 1 },
+    "AgentId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{1,62}$" },
+    "TripId": { "type": "string", "pattern": "^trip_[a-zA-Z0-9._-]{1,128}$" },
+
+    "TrustLevel": { "enum": ["self", "family", "friend", "known", "stranger"] },
+    "MailPlacement": { "enum": ["imbox", "screener", "discarded", "quarantine", "draft", "sent"] },
+    "MailCompartmentKind": { "enum": ["native", "delegated"] },
+    "MailAuthenticationState": { "enum": ["pass", "fail", "softfail", "neutral", "none", "unknown"] },
+    "MailSenderPolicyAction": { "enum": ["allow", "discard", "quarantine"] },
+    "MailSenderPolicyScope": { "type": "string", "pattern": "^(all|native|delegated|source:.+)$" },
+    "MailDecisionAction": {
+      "enum": ["link-friend", "create-friend", "allow-sender", "allow-source", "allow-domain", "allow-thread", "discard", "quarantine", "restore"]
+    },
+    "MailScreenerCandidateStatus": { "enum": ["pending", "allowed", "discarded", "quarantined", "restored"] },
+    "MailOutboundStatus": {
+      "enum": ["draft", "sent", "submitted", "accepted", "delivered", "bounced", "suppressed", "quarantined", "spam-filtered", "failed"]
+    },
+    "MailboxRole": { "enum": ["agent-native-mailbox", "delegated-human-mailbox"] },
+    "MailSendAuthority": { "const": "agent-native" },
+    "MailSendMode": { "enum": ["confirmed", "autonomous"] },
+    "MailOutboundProvider": { "enum": ["local-sink", "azure-communication-services"] },
+    "MailOutboundDeliveryEventOutcome": {
+      "enum": ["accepted", "delivered", "bounced", "suppressed", "quarantined", "spam-filtered", "failed"]
+    },
+    "MailIngestKind": { "enum": ["smtp", "mbox-import"] },
+    "MailAutonomyDecisionMode": { "enum": ["autonomous", "confirmation-required", "blocked", "confirmed"] },
+    "MailAutonomyDecisionFallback": { "enum": ["CONFIRM_SEND", "none"] },
+    "MailAutonomyDecisionCode": {
+      "enum": [
+        "allowed",
+        "explicit-confirmation",
+        "autonomy-policy-disabled",
+        "autonomy-kill-switch",
+        "recipient-not-allowed",
+        "recipient-limit-exceeded",
+        "autonomous-rate-limit",
+        "delegated-send-as-human-not-authorized",
+        "send-authority-not-agent-native",
+        "agent-mismatch",
+        "native-mailbox-mismatch",
+        "draft-not-sendable"
+      ]
+    },
+
+    "EncryptedPayload": {
+      "type": "object",
+      "required": ["algorithm", "keyId", "wrappedKey", "iv", "authTag", "ciphertext"],
+      "properties": {
+        "algorithm": { "const": "RSA-OAEP-SHA256+A256GCM" },
+        "keyId": { "$ref": "#/$defs/NonEmptyString" },
+        "wrappedKey": { "$ref": "#/$defs/NonEmptyString" },
+        "iv": { "$ref": "#/$defs/NonEmptyString" },
+        "authTag": { "$ref": "#/$defs/NonEmptyString" },
+        "ciphertext": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+
+    "MailAuthenticationSummary": {
+      "type": "object",
+      "required": ["spf", "dkim", "dmarc", "arc"],
+      "properties": {
+        "spf": { "$ref": "#/$defs/MailAuthenticationState" },
+        "dkim": { "$ref": "#/$defs/MailAuthenticationState" },
+        "dmarc": { "$ref": "#/$defs/MailAuthenticationState" },
+        "arc": { "$ref": "#/$defs/MailAuthenticationState" }
+      }
+    },
+
+    "MailDecisionActor": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["agent", "human", "system"] },
+        "agentId": { "type": "string" },
+        "friendId": { "type": "string" },
+        "trustLevel": { "$ref": "#/$defs/TrustLevel" },
+        "channel": { "type": "string" },
+        "sessionId": { "type": "string" }
+      }
+    },
+
+    "MailSenderPolicyMatch": {
+      "type": "object",
+      "required": ["kind", "value"],
+      "properties": {
+        "kind": { "enum": ["email", "domain", "source", "thread"] },
+        "value": { "$ref": "#/$defs/NonEmptyString" }
+      }
+    },
+
+    "MailSenderPolicyRecord": {
+      "type": "object",
+      "required": ["schemaVersion", "policyId", "agentId", "scope", "match", "action", "actor", "reason", "createdAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "policyId": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "scope": { "$ref": "#/$defs/MailSenderPolicyScope" },
+        "match": { "$ref": "#/$defs/MailSenderPolicyMatch" },
+        "action": { "$ref": "#/$defs/MailSenderPolicyAction" },
+        "actor": { "$ref": "#/$defs/MailDecisionActor" },
+        "reason": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "MailClassification": {
+      "type": "object",
+      "required": ["placement", "trustReason", "candidate"],
+      "properties": {
+        "placement": { "$ref": "#/$defs/MailPlacement" },
+        "trustReason": { "type": "string" },
+        "candidate": { "type": "boolean" },
+        "authentication": { "$ref": "#/$defs/MailAuthenticationSummary" }
+      }
+    },
+
+    "MailDecisionRecord": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "agentId", "messageId", "action", "actor", "reason", "previousPlacement", "nextPlacement", "createdAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "messageId": { "$ref": "#/$defs/NonEmptyString" },
+        "candidateId": { "type": "string" },
+        "action": { "$ref": "#/$defs/MailDecisionAction" },
+        "actor": { "$ref": "#/$defs/MailDecisionActor" },
+        "reason": { "type": "string" },
+        "previousPlacement": { "$ref": "#/$defs/MailPlacement" },
+        "nextPlacement": { "$ref": "#/$defs/MailPlacement" },
+        "senderEmail": { "type": "string" },
+        "friendId": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "MailScreenerCandidate": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "agentId", "mailboxId", "messageId", "senderEmail", "senderDisplay", "recipient", "placement", "status", "trustReason", "firstSeenAt", "lastSeenAt", "messageCount"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "mailboxId": { "$ref": "#/$defs/NonEmptyString" },
+        "messageId": { "$ref": "#/$defs/NonEmptyString" },
+        "senderEmail": { "type": "string" },
+        "senderDisplay": { "type": "string" },
+        "recipient": { "type": "string" },
+        "source": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "placement": { "$ref": "#/$defs/MailPlacement" },
+        "status": { "$ref": "#/$defs/MailScreenerCandidateStatus" },
+        "trustReason": { "type": "string" },
+        "firstSeenAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "lastSeenAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "messageCount": { "type": "integer", "minimum": 1 },
+        "resolvedByDecisionId": { "type": "string" }
+      }
+    },
+
+    "MailAutonomyPolicy": {
+      "type": "object",
+      "required": ["schemaVersion", "policyId", "agentId", "mailboxAddress", "enabled", "killSwitch", "allowedRecipients", "allowedDomains", "maxRecipientsPerMessage", "rateLimit"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "policyId": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "mailboxAddress": { "$ref": "#/$defs/NonEmptyString" },
+        "enabled": { "type": "boolean" },
+        "killSwitch": { "type": "boolean" },
+        "allowedRecipients": { "type": "array", "items": { "type": "string" } },
+        "allowedDomains": { "type": "array", "items": { "type": "string" } },
+        "maxRecipientsPerMessage": { "type": "integer", "minimum": 0 },
+        "rateLimit": {
+          "type": "object",
+          "required": ["maxSends", "windowMs"],
+          "properties": {
+            "maxSends": { "type": "integer", "minimum": 0 },
+            "windowMs": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "actor": { "$ref": "#/$defs/MailDecisionActor" },
+        "reason": { "type": "string" },
+        "updatedAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "MailAutonomyDecision": {
+      "type": "object",
+      "required": ["schemaVersion", "allowed", "mode", "code", "reason", "evaluatedAt", "recipients", "fallback"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "allowed": { "type": "boolean" },
+        "mode": { "$ref": "#/$defs/MailAutonomyDecisionMode" },
+        "code": { "$ref": "#/$defs/MailAutonomyDecisionCode" },
+        "reason": { "type": "string" },
+        "evaluatedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "recipients": { "type": "array", "items": { "type": "string" } },
+        "fallback": { "$ref": "#/$defs/MailAutonomyDecisionFallback" },
+        "policyId": { "type": "string" },
+        "remainingSendsInWindow": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "MailOutboundDeliveryEvent": {
+      "type": "object",
+      "required": ["schemaVersion", "provider", "providerEventId", "providerMessageId", "outcome", "occurredAt", "receivedAt", "bodySafeSummary"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "provider": { "$ref": "#/$defs/MailOutboundProvider" },
+        "providerEventId": { "$ref": "#/$defs/NonEmptyString" },
+        "providerMessageId": { "$ref": "#/$defs/NonEmptyString" },
+        "outcome": { "$ref": "#/$defs/MailOutboundDeliveryEventOutcome" },
+        "recipient": { "type": "string" },
+        "occurredAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "receivedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "bodySafeSummary": { "type": "string" },
+        "providerStatus": { "type": "string" }
+      }
+    },
+
+    "MailOutboundRecord": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "agentId", "status", "from", "to", "cc", "bcc", "subject", "text", "actor", "reason", "createdAt", "updatedAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "status": { "$ref": "#/$defs/MailOutboundStatus" },
+        "mailboxRole": { "$ref": "#/$defs/MailboxRole" },
+        "sendAuthority": { "$ref": "#/$defs/MailSendAuthority" },
+        "ownerEmail": { "type": ["string", "null"] },
+        "source": { "type": ["string", "null"] },
+        "from": { "type": "string" },
+        "to": { "type": "array", "items": { "type": "string" } },
+        "cc": { "type": "array", "items": { "type": "string" } },
+        "bcc": { "type": "array", "items": { "type": "string" } },
+        "subject": { "type": "string" },
+        "text": { "type": "string" },
+        "actor": { "$ref": "#/$defs/MailDecisionActor" },
+        "reason": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "updatedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "sendMode": { "$ref": "#/$defs/MailSendMode" },
+        "policyDecision": { "$ref": "#/$defs/MailAutonomyDecision" },
+        "provider": { "$ref": "#/$defs/MailOutboundProvider" },
+        "providerMessageId": { "type": "string" },
+        "providerRequestId": { "type": "string" },
+        "operationLocation": { "type": "string" },
+        "submittedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "acceptedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "deliveredAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "failedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "deliveryEvents": { "type": "array", "items": { "$ref": "#/$defs/MailOutboundDeliveryEvent" } },
+        "sentAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "transport": { "type": "string" },
+        "transportMessageId": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+
+    "AgentMailboxRecord": {
+      "type": "object",
+      "required": ["agentId", "mailboxId", "canonicalAddress", "keyId", "publicKeyPem", "defaultPlacement"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "mailboxId": { "$ref": "#/$defs/NonEmptyString" },
+        "canonicalAddress": { "$ref": "#/$defs/NonEmptyString" },
+        "keyId": { "$ref": "#/$defs/NonEmptyString" },
+        "publicKeyPem": { "$ref": "#/$defs/NonEmptyString" },
+        "defaultPlacement": { "$ref": "#/$defs/MailPlacement" }
+      }
+    },
+
+    "SourceGrantRecord": {
+      "type": "object",
+      "required": ["grantId", "agentId", "ownerEmail", "source", "aliasAddress", "keyId", "publicKeyPem", "defaultPlacement", "enabled"],
+      "properties": {
+        "grantId": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "ownerEmail": { "$ref": "#/$defs/NonEmptyString" },
+        "source": { "$ref": "#/$defs/NonEmptyString" },
+        "aliasAddress": { "$ref": "#/$defs/NonEmptyString" },
+        "keyId": { "$ref": "#/$defs/NonEmptyString" },
+        "publicKeyPem": { "$ref": "#/$defs/NonEmptyString" },
+        "defaultPlacement": { "$ref": "#/$defs/MailPlacement" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+
+    "MailroomRegistry": {
+      "type": "object",
+      "required": ["schemaVersion", "domain", "mailboxes", "sourceGrants"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "domain": { "$ref": "#/$defs/NonEmptyString" },
+        "mailboxes": { "type": "array", "items": { "$ref": "#/$defs/AgentMailboxRecord" } },
+        "sourceGrants": { "type": "array", "items": { "$ref": "#/$defs/SourceGrantRecord" } },
+        "senderPolicies": { "type": "array", "items": { "$ref": "#/$defs/MailSenderPolicyRecord" } }
+      }
+    },
+
+    "MailEnvelopeInput": {
+      "type": "object",
+      "required": ["mailFrom", "rcptTo"],
+      "properties": {
+        "mailFrom": { "type": "string" },
+        "rcptTo": { "type": "array", "items": { "type": "string" } },
+        "remoteAddress": { "type": "string" }
+      }
+    },
+
+    "PrivateMailEnvelope": {
+      "type": "object",
+      "required": ["from", "to", "cc", "subject", "text", "snippet", "attachments", "untrustedContentWarning"],
+      "properties": {
+        "messageId": { "type": "string" },
+        "inReplyTo": { "type": "string" },
+        "references": { "type": "array", "items": { "type": "string" } },
+        "from": { "type": "array", "items": { "type": "string" } },
+        "to": { "type": "array", "items": { "type": "string" } },
+        "cc": { "type": "array", "items": { "type": "string" } },
+        "subject": { "type": "string" },
+        "date": { "$ref": "#/$defs/IsoTimestamp" },
+        "text": { "type": "string" },
+        "html": { "type": "string" },
+        "snippet": { "type": "string" },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["filename", "contentType", "size"],
+            "properties": {
+              "filename": { "type": "string" },
+              "contentType": { "type": "string" },
+              "size": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "untrustedContentWarning": { "type": "string" }
+      }
+    },
+
+    "MailIngestProvenance": {
+      "type": "object",
+      "required": ["schemaVersion", "kind"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "kind": { "$ref": "#/$defs/MailIngestKind" },
+        "importedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "sourceFreshThrough": { "oneOf": [{ "$ref": "#/$defs/IsoTimestamp" }, { "type": "null" }] },
+        "attentionSuppressed": { "type": "boolean" }
+      }
+    },
+
+    "StoredMailMessageBase": {
+      "type": "object",
+      "required": ["schemaVersion", "id", "agentId", "mailboxId", "compartmentKind", "compartmentId", "recipient", "envelope", "placement", "trustReason", "rawObject", "rawSha256", "rawSize", "ingest", "receivedAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "id": { "$ref": "#/$defs/NonEmptyString" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "mailboxId": { "$ref": "#/$defs/NonEmptyString" },
+        "compartmentKind": { "$ref": "#/$defs/MailCompartmentKind" },
+        "compartmentId": { "$ref": "#/$defs/NonEmptyString" },
+        "grantId": { "type": "string" },
+        "ownerEmail": { "type": "string" },
+        "source": { "type": "string" },
+        "recipient": { "type": "string" },
+        "envelope": { "$ref": "#/$defs/MailEnvelopeInput" },
+        "placement": { "$ref": "#/$defs/MailPlacement" },
+        "trustReason": { "type": "string" },
+        "authentication": { "$ref": "#/$defs/MailAuthenticationSummary" },
+        "rawObject": { "$ref": "#/$defs/NonEmptyString" },
+        "rawSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "rawSize": { "type": "integer", "minimum": 0 },
+        "ingest": { "$ref": "#/$defs/MailIngestProvenance" },
+        "receivedAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "StoredMailMessageEncrypted": {
+      "allOf": [
+        { "$ref": "#/$defs/StoredMailMessageBase" },
+        {
+          "type": "object",
+          "required": ["privateEnvelope"],
+          "properties": {
+            "bodyForm": { "const": "encrypted" },
+            "privateEnvelope": { "$ref": "#/$defs/EncryptedPayload" }
+          }
+        }
+      ]
+    },
+
+    "StoredMailMessagePlaintext": {
+      "allOf": [
+        { "$ref": "#/$defs/StoredMailMessageBase" },
+        {
+          "type": "object",
+          "required": ["bodyForm", "private"],
+          "properties": {
+            "bodyForm": { "const": "plaintext" },
+            "private": { "$ref": "#/$defs/PrivateMailEnvelope" }
+          }
+        }
+      ]
+    },
+
+    "StoredMailMessage": {
+      "description": "Hosted storage always writes the encrypted form (bodyForm may be absent on older blobs and then means encrypted). The harness may cache the plaintext form locally.",
+      "oneOf": [
+        { "$ref": "#/$defs/StoredMailMessageEncrypted" },
+        { "$ref": "#/$defs/StoredMailMessagePlaintext" }
+      ]
+    },
+
+    "TripStatus": { "enum": ["planned", "confirmed", "in-progress", "completed", "cancelled"] },
+    "LegKind": { "enum": ["lodging", "flight", "train", "ground-transport", "rental-car", "ferry", "event"] },
+    "LegStatus": { "enum": ["tentative", "confirmed", "changed", "cancelled", "refunded"] },
+    "EvidenceDiscoveryMethod": { "enum": ["extracted", "inferred", "operator_supplied"] },
+
+    "TripParty": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "externalId": { "type": "string" }
+      }
+    },
+
+    "TripMoney": {
+      "type": "object",
+      "required": ["value", "currency"],
+      "properties": {
+        "value": { "type": "number" },
+        "currency": { "type": "string" }
+      }
+    },
+
+    "TripEvidence": {
+      "type": "object",
+      "required": ["messageId", "reason", "recordedAt", "discoveryMethod"],
+      "properties": {
+        "messageId": { "type": "string" },
+        "reason": { "type": "string" },
+        "recordedAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "discoveryMethod": { "$ref": "#/$defs/EvidenceDiscoveryMethod" },
+        "excerpt": { "type": "string" }
+      }
+    },
+
+    "TripLegBase": {
+      "type": "object",
+      "required": ["legId", "kind", "status", "evidence", "createdAt", "updatedAt"],
+      "properties": {
+        "legId": { "$ref": "#/$defs/NonEmptyString" },
+        "kind": { "$ref": "#/$defs/LegKind" },
+        "status": { "$ref": "#/$defs/LegStatus" },
+        "vendor": { "type": "string" },
+        "confirmationCode": { "type": "string" },
+        "amount": { "$ref": "#/$defs/TripMoney" },
+        "passengers": { "type": "array", "items": { "$ref": "#/$defs/TripParty" } },
+        "notes": { "type": "string" },
+        "evidence": { "type": "array", "items": { "$ref": "#/$defs/TripEvidence" } },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "updatedAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "TripLeg": {
+      "description": "A leg is discriminated by kind; each kind adds its own optional fields to TripLegBase.",
+      "oneOf": [
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "lodging" },
+                "city": { "type": "string" },
+                "checkInDate": { "type": "string" },
+                "checkOutDate": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "flight" },
+                "origin": { "type": "string" },
+                "destination": { "type": "string" },
+                "departureAt": { "type": "string" },
+                "arrivalAt": { "type": "string" },
+                "flightNumber": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "train" },
+                "originStation": { "type": "string" },
+                "destinationStation": { "type": "string" },
+                "departureAt": { "type": "string" },
+                "arrivalAt": { "type": "string" },
+                "trainNumber": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "ground-transport" },
+                "origin": { "type": "string" },
+                "destination": { "type": "string" },
+                "departureAt": { "type": "string" },
+                "arrivalAt": { "type": "string" },
+                "operator": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "rental-car" },
+                "rentalVendor": { "type": "string" },
+                "pickupLocation": { "type": "string" },
+                "dropoffLocation": { "type": "string" },
+                "pickupAt": { "type": "string" },
+                "dropoffAt": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "ferry" },
+                "originPort": { "type": "string" },
+                "destinationPort": { "type": "string" },
+                "departureAt": { "type": "string" },
+                "arrivalAt": { "type": "string" },
+                "operator": { "type": "string" }
+              }
+            }
+          ]
+        },
+        {
+          "allOf": [
+            { "$ref": "#/$defs/TripLegBase" },
+            {
+              "type": "object",
+              "properties": {
+                "kind": { "const": "event" },
+                "city": { "type": "string" },
+                "venue": { "type": "string" },
+                "startsAt": { "type": "string" },
+                "endsAt": { "type": "string" }
+              }
+            }
+          ]
+        }
+      ]
+    },
+
+    "TripRecord": {
+      "type": "object",
+      "required": ["schemaVersion", "tripId", "agentId", "ownerEmail", "name", "status", "travellers", "legs", "createdAt", "updatedAt"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "tripId": { "$ref": "#/$defs/TripId" },
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "ownerEmail": { "type": "string" },
+        "name": { "type": "string" },
+        "status": { "$ref": "#/$defs/TripStatus" },
+        "startDate": { "type": "string" },
+        "endDate": { "type": "string" },
+        "travellers": { "type": "array", "items": { "$ref": "#/$defs/TripParty" } },
+        "legs": { "type": "array", "items": { "$ref": "#/$defs/TripLeg" } },
+        "notes": { "type": "string" },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" },
+        "updatedAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "AgentTripLedgerRecord": {
+      "type": "object",
+      "required": ["agentId", "ledgerId", "keyId", "publicKeyPem", "createdAt"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/NonEmptyString" },
+        "ledgerId": { "$ref": "#/$defs/NonEmptyString" },
+        "keyId": { "$ref": "#/$defs/NonEmptyString" },
+        "publicKeyPem": { "$ref": "#/$defs/NonEmptyString" },
+        "createdAt": { "$ref": "#/$defs/IsoTimestamp" }
+      }
+    },
+
+    "TripLedgerRegistry": {
+      "type": "object",
+      "required": ["schemaVersion", "ledgers"],
+      "properties": {
+        "schemaVersion": { "const": 1 },
+        "ledgers": { "type": "array", "items": { "$ref": "#/$defs/AgentTripLedgerRecord" } }
+      }
+    },
+
+    "ErrorResponse": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": { "type": "string" }
+      }
+    },
+
+    "MailIngressHealthResponse": {
+      "type": "object",
+      "required": ["ok", "service", "domain", "mailboxes", "sourceGrants"],
+      "properties": {
+        "ok": { "const": true },
+        "service": { "const": "ouro-mail-ingress" },
+        "domain": { "type": "string" },
+        "mailboxes": { "type": "integer", "minimum": 0 },
+        "sourceGrants": { "type": "integer", "minimum": 0 }
+      }
+    },
+
+    "MailControlHealthResponse": {
+      "type": "object",
+      "required": ["ok", "service", "domain", "mailboxes", "sourceGrants", "revision"],
+      "properties": {
+        "ok": { "const": true },
+        "service": { "const": "ouro-mail-control" },
+        "domain": { "type": "string" },
+        "mailboxes": { "type": "integer", "minimum": 0 },
+        "sourceGrants": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "string" }
+      }
+    },
+
+    "MailboxEnsureRequest": {
+      "type": "object",
+      "required": ["agentId"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "ownerEmail": { "type": "string" },
+        "source": { "type": "string" },
+        "sourceTag": { "type": "string" }
+      }
+    },
+
+    "MailboxRotateKeysRequest": {
+      "type": "object",
+      "required": ["agentId"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "ownerEmail": { "type": "string" },
+        "source": { "type": "string" },
+        "sourceTag": { "type": "string" },
+        "rotateMailbox": { "type": "boolean" },
+        "rotateSourceGrant": { "type": "boolean" },
+        "reason": { "type": "string", "maxLength": 256 }
+      }
+    },
+
+    "MailboxEnsureResponse": {
+      "description": "generatedPrivateKeys is returned exactly once, on the call that created or rotated the key; later calls return an empty object. rotatedMailbox and rotatedSourceGrant appear only on rotate-keys.",
+      "type": "object",
+      "required": ["ok", "mailboxAddress", "sourceAlias", "addedMailbox", "addedSourceGrant", "generatedPrivateKeys", "revision", "mailbox"],
+      "properties": {
+        "ok": { "const": true },
+        "mailboxAddress": { "$ref": "#/$defs/NonEmptyString" },
+        "sourceAlias": { "type": ["string", "null"] },
+        "addedMailbox": { "type": "boolean" },
+        "addedSourceGrant": { "type": "boolean" },
+        "rotatedMailbox": { "type": "boolean" },
+        "rotatedSourceGrant": { "type": "boolean" },
+        "generatedPrivateKeys": { "type": "object", "additionalProperties": { "type": "string" } },
+        "revision": { "type": "string" },
+        "mailbox": { "$ref": "#/$defs/AgentMailboxRecord" },
+        "sourceGrant": { "$ref": "#/$defs/SourceGrantRecord" },
+        "publicRegistry": { "type": "object", "required": ["revision"], "properties": { "revision": { "type": "string" } } },
+        "blobStore": { "type": "object" }
+      }
+    },
+
+    "AcsEventGridEvent": {
+      "type": "object",
+      "required": ["eventType", "data"],
+      "properties": {
+        "id": { "type": "string" },
+        "eventType": { "type": "string" },
+        "eventTime": { "type": "string" },
+        "data": { "type": "object" }
+      }
+    },
+
+    "AcsEventGridRequest": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/AcsEventGridEvent" }
+    },
+
+    "AcsEventGridResponse": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["validationResponse"],
+          "properties": { "validationResponse": { "type": "string" } }
+        },
+        {
+          "type": "object",
+          "required": ["ok", "accepted"],
+          "properties": {
+            "ok": { "const": true },
+            "accepted": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
+    },
+
+    "TripControlHealthResponse": {
+      "type": "object",
+      "required": ["ok", "service", "ledgers", "revision"],
+      "properties": {
+        "ok": { "const": true },
+        "service": { "const": "ouro-trip-control" },
+        "ledgers": { "type": "integer", "minimum": 0 },
+        "revision": { "type": "string" }
+      }
+    },
+
+    "LedgerEnsureRequest": {
+      "type": "object",
+      "required": ["agentId"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "label": { "type": "string" }
+      }
+    },
+
+    "LedgerEnsureResponse": {
+      "description": "generatedPrivateKeyPem is returned exactly once, on the call that created the ledger.",
+      "type": "object",
+      "required": ["ok", "ledger", "added", "registryRevision"],
+      "properties": {
+        "ok": { "const": true },
+        "ledger": { "$ref": "#/$defs/AgentTripLedgerRecord" },
+        "added": { "type": "boolean" },
+        "generatedPrivateKeyPem": { "type": "string" },
+        "registryRevision": { "type": "string" }
+      }
+    },
+
+    "TripUpsertRequest": {
+      "type": "object",
+      "required": ["agentId", "tripId", "payload"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "tripId": { "$ref": "#/$defs/TripId" },
+        "payload": { "$ref": "#/$defs/EncryptedPayload" }
+      }
+    },
+
+    "TripUpsertResponse": {
+      "type": "object",
+      "required": ["ok", "tripId", "agentId", "revision"],
+      "properties": {
+        "ok": { "const": true },
+        "tripId": { "$ref": "#/$defs/TripId" },
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "revision": { "type": "string" }
+      }
+    },
+
+    "TripGetRequest": {
+      "type": "object",
+      "required": ["agentId", "tripId"],
+      "properties": {
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "tripId": { "$ref": "#/$defs/TripId" }
+      }
+    },
+
+    "TripGetResponse": {
+      "type": "object",
+      "required": ["ok", "tripId", "agentId", "payload"],
+      "properties": {
+        "ok": { "const": true },
+        "tripId": { "$ref": "#/$defs/TripId" },
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "payload": { "$ref": "#/$defs/EncryptedPayload" }
+      }
+    },
+
+    "TripListRequest": {
+      "type": "object",
+      "required": ["agentId"],
+      "properties": { "agentId": { "$ref": "#/$defs/AgentId" } }
+    },
+
+    "TripListResponse": {
+      "type": "object",
+      "required": ["ok", "agentId", "tripIds"],
+      "properties": {
+        "ok": { "const": true },
+        "agentId": { "$ref": "#/$defs/AgentId" },
+        "tripIds": { "type": "array", "items": { "$ref": "#/$defs/TripId" } }
+      }
+    }
+  }
+}

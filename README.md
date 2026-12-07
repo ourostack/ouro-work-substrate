@@ -20,7 +20,8 @@ The code here is intentionally small, sober, and warm. Small because private wor
 
 This repo owns the hosted pieces of the work substrate:
 
-- `packages/work-protocol`: shared records, routing helpers, encryption helpers, Screener/Imbox placement, registry logic, and machine-readable contracts published to npm as `@ouro.bot/work-protocol` so the harness and these services share one copy.
+- `packages/work-protocol`: shared records, routing helpers, encryption helpers, Screener/Imbox placement, registry logic, and machine-readable contracts published to npm as `@ouro.bot/work-protocol` so the harness and these services share one copy. Its JSON Schema, OpenAPI document and golden fixtures are the wire contract; see [docs/work-protocol.md](docs/work-protocol.md).
+- `crates/ouro-work-protocol`: the Rust implementation of that contract, tested against the same schema and fixtures.
 - `apps/mail-worker`: the Cloudflare Worker `ouro-mail`. Its `email` handler takes each message Cloudflare Email Routing receives for `*@ouro.bot` and stores it encrypted; its `fetch` handler is mail control, which creates native agent mailboxes and delegated source grants and returns newly generated private keys exactly once.
 - `apps/vault-control`: authenticated Vaultwarden account creation.
 - `infra/azure`: Blob Storage, Azure Communication Services, Container Apps for vault-control and trip-control, the mail Worker's Azure access, and deployment templates.

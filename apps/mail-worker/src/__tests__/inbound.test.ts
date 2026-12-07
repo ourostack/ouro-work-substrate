@@ -64,6 +64,23 @@ describe("parseInboundMail", () => {
     expect(parsed.authentication).toEqual({ spf: "pass", dkim: "pass", dmarc: "pass", arc: "none" })
   })
 
+  it("carries the In-Reply-To and References threading headers into the private envelope", async () => {
+    const reply = await parseInboundMail(mime([
+      "From: grace@example.test",
+      "Subject: Re: Compilers",
+      "In-Reply-To: <hello@example.test>",
+      "References: <root@example.test> <hello@example.test>",
+      "",
+      "Agreed.",
+    ]))
+    expect(reply.privateEnvelope.inReplyTo).toBe("<hello@example.test>")
+    expect(reply.privateEnvelope.references).toEqual(["<root@example.test>", "<hello@example.test>"])
+
+    const fresh = await parseInboundMail(PLAIN)
+    expect(fresh.privateEnvelope).not.toHaveProperty("inReplyTo")
+    expect(fresh.privateEnvelope).not.toHaveProperty("references")
+  })
+
   it("derives text from HTML-only mail, and keeps attachments' names, types and sizes", async () => {
     const parsed = await parseInboundMail(mime([
       "From: news@example.test",

@@ -2,6 +2,7 @@ import PostalMime, { type Address, type Email } from "postal-mime"
 import {
   buildStoredMailMessage,
   classifyResolvedMailPlacement,
+  mailThreadingHeaders,
   normalizeMailAddress,
   resolveMailAddress,
   snippetText,
@@ -63,6 +64,10 @@ export async function parseInboundMail(rawMime: Uint8Array): Promise<{ privateEn
   const date = email.date ? new Date(email.date) : undefined
   const privateEnvelope: PrivateMailEnvelope = {
     ...(email.messageId ? { messageId: email.messageId } : {}),
+    ...mailThreadingHeaders({
+      ...(email.inReplyTo ? { inReplyTo: email.inReplyTo } : {}),
+      ...(email.references ? { references: email.references } : {}),
+    }),
     from: addresses(email.from ? [email.from] : []),
     to: addresses(email.to),
     cc: addresses(email.cc),

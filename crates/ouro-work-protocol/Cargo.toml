@@ -1,0 +1,21 @@
+[package]
+name = "ouro-work-protocol"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Rust types and behavioral helpers for the Ouro Work protocol v1, checked against the shared JSON Schema and golden fixtures."
+license = "MIT"
+repository = "https://github.com/ourostack/ouro-work-substrate"
+publish = false
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+rand = "0.8"
+rsa = { version = "0.9", features = ["sha2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+jsonschema = { version = "0.30", default-features = false }
