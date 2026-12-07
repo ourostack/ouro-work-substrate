@@ -780,10 +780,13 @@ resource tripControl 'Microsoft.App/containerApps@2024-03-01' = if (!empty(tripC
 
 module mailWorkerAccess 'mail-worker-access.bicep' = {
   name: 'mail-worker-access'
+  // The container's short name: mailContainer.name is its full account/default/mailroom path, which the module's
+  // `existing` reference rejects. dependsOn keeps the order that reference used to give.
+  dependsOn: [mailContainer]
   params: {
     principalId: mailWorkerPrincipalId
     storageAccountName: storage.name
-    mailContainerName: mailContainer.name
+    mailContainerName: mailContainerName
     emailServiceName: outboundEmailService.name
     emailDomainName: outboundEmailDomainName
   }
