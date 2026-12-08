@@ -1,0 +1,17 @@
+// Cloudflare Worker + R2 deployment for Trip Control (replaces Azure Container App + Azure Blob).
+// Secret (set with `wrangler secret put`): TRIP_CONTROL_ADMIN_TOKEN.
+{
+  "name": "ouro-trip-control",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "r2_buckets": [
+    {
+      "binding": "TRIPS_R2",
+      "bucket_name": "ouro-trips"
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+# Zero-floor Mac mini + Cloudflare Tunnel deployment for Vaultwarden (vault.ouro.bot).
+# Keeps Postgres and rsa_key.pem on local disk with no monthly cloud database bill.
+# Restore from ~/ouro-vault-backups/vault-pg-20261116-2014.dump (or a fresh pg_dump) before flipping DNS.
+services:
+  vault-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vaultwarden
+      POSTGRES_USER: vaultwarden
+      POSTGRES_PASSWORD: ${VAULT_PG_PASSWORD:?set VAULT_PG_PASSWORD}
+    volumes:
+      - vault_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vaultwarden -d vaultwarden"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  vaultwarden:
+    image: vaultwarden/server:1.33.2-alpine
+    restart: unless-stopped
+    depends_on:
+      vault-db:
+        condition: service_healthy
+    environment:
+      DOMAIN: https://vault.ouro.bot
+      ROCKET_ADDRESS: 0.0.0.0
+      ROCKET_PORT: 8080
+      SIGNUPS_ALLOWED: "false"
+      INVITATIONS_ALLOWED: "true"
+      DATABASE_URL: postgresql://vaultwarden:${VAULT_PG_PASSWORD:?set VAULT_PG_PASSWORD}@vault-db:5432/vaultwarden
+      ADMIN_TOKEN: ${VAULT_ADMIN_TOKEN:?set VAULT_ADMIN_TOKEN}
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8222:8080"
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - vaultwarden
+
+volumes:
+  vault_pg_data:

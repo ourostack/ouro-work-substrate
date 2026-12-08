@@ -42,7 +42,7 @@ describe("handleControlRequest", () => {
     const { call } = setup()
     expect(await call("GET", "/health", undefined, "")).toEqual({
       status: 200,
-      body: { ok: true, service: "ouro-mail", domain: DOMAIN, mailboxes: 0, sourceGrants: 0, revision: expect.any(String) },
+      body: { ok: true, service: "ouro-mail", domain: DOMAIN, storage: "azure-blob", mailboxes: 0, sourceGrants: 0, revision: expect.any(String) },
     })
   })
 
@@ -125,5 +125,99 @@ describe("handleControlRequest", () => {
   it("answers 404 for anything else", async () => {
     const { call } = setup()
     expect((await call("GET", "/v1/mailboxes/ensure")).status).toBe(404)
+  })
+
+  it("reports cloudflare-r2 descriptors and serves authenticated blob list/get/put routes", async () => {
+    const { call, options } = setup({ storage: { kind: "cloudflare-r2", bucket: "ouro-mailroom", registryBlob: "registry/mailroom.json" } })
+    expect((await call("GET", "/health", undefined, "")).body.storage).toBe("cloudflare-r2")
+    const ensured = await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
+    expect(ensured.body.publicRegistry).toMatchObject({ kind: "cloudflare-r2", bucket: "ouro-mailroom", blob: "registry/mailroom.json", domain: DOMAIN })
+    expect(ensured.body.blobStore).toEqual({ kind: "cloudflare-r2", bucket: "ouro-mailroom" })
+
+    // Blob list/get/put routes
+    expect((await call("GET", "/v1/blobs?prefix=registry/")).body).toEqual({ ok: true, blobs: ["registry/mailroom.json"] })
+    expect((await call("GET", "/v1/blobs")).body.blobs).toContain("registry/mailroom.json")
+    expect((await call("GET", "/v1/blobs/missing.json")).status).toBe(404)
+    expect((await call("GET", "/v1/blobs/..%2Fsecret")).status).toBe(400)
+
+    const put1 = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/raw/item.json", {
+        method: "PUT",
+        headers: { authorization: "Bearer secret-token", "if-none-match": "*" },
+        body: '{"sealed":true}',
+      }),
+      options,
+    )
+    expect(put1.status).toBe(200)
+    const putConflict = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/raw/item.json", {
+        method: "PUT",
+        headers: { authorization: "Bearer secret-token", "if-none-match": "*" },
+        body: '{"sealed":false}',
+      }),
+      options,
+    )
+    expect(putConflict.status).toBe(412)
+
+    const got = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/raw/item.json", {
+        headers: { authorization: "Bearer secret-token" },
+      }),
+      options,
+    )
+    expect(got.status).toBe(200)
+    const etag = got.headers.get("etag")!
+    expect(await got.text()).toBe('{"sealed":true}')
+
+    const putMatch = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/raw/item.json", {
+        method: "PUT",
+        headers: { authorization: "Bearer secret-token", "if-match": etag },
+        body: '{"sealed":"v2"}',
+      }),
+      options,
+    )
+    expect(putMatch.status).toBe(200)
+
+    // Non-PreconditionFailedError bubbles to 500 and blob with null etag omits etag header
+    const noEtagOptions: ControlOptions = {
+      ...options,
+      blobs: {
+        get: async () => ({ body: new TextEncoder().encode("{}"), etag: null }),
+        put: async () => { throw new Error("r2 unavailable") },
+        list: async () => [],
+      },
+    }
+    const noEtagGet = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/x.json", { headers: { authorization: "Bearer secret-token" } }),
+      noEtagOptions,
+    )
+    expect(noEtagGet.headers.get("etag")).toBeNull()
+    const failedPut = await handleControlRequest(
+      new Request("https://mail.example.test/v1/blobs/x.json", { method: "PUT", headers: { authorization: "Bearer secret-token" }, body: "{}" }),
+      noEtagOptions,
+    )
+    expect(failedPut.status).toBe(500)
+  })
+
+  it("handles POST /v1/outbound/send when configured and returns 501 otherwise", async () => {
+    const unconfigured = setup()
+    expect((await unconfigured.call("POST", "/v1/outbound/send", {})).status).toBe(501)
+
+    const send = vi.fn(async () => ({ provider: "cloudflare-email-sending" as const, messageId: "msg-42" }))
+    const configured = setup({ outboundSender: { send } })
+    expect((await configured.call("POST", "/v1/outbound/send", { from: `ada@${DOMAIN}`, to: "not-array", subject: "hi", text: "ok" })).status).toBe(400)
+    expect((await configured.call("POST", "/v1/outbound/send", { from: 123, to: null, subject: 5, text: 6 })).status).toBe(400)
+    const sent = await configured.call("POST", "/v1/outbound/send", {
+      from: `ada@${DOMAIN}`,
+      to: ["friend@example.test"],
+      cc: ["cc@example.test"],
+      bcc: ["bcc@example.test"],
+      replyTo: `ada@${DOMAIN}`,
+      subject: "Hello",
+      text: "Body",
+      html: "<p>Body</p>",
+    })
+    expect(sent).toEqual({ status: 202, body: { ok: true, provider: "cloudflare-email-sending", messageId: "msg-42" } })
   })
 })

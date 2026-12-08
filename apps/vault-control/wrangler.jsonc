@@ -1,0 +1,15 @@
+// Cloudflare Worker deployment for Vault Control (replaces Azure Container App ouro-prod-vault-control).
+// Secret (set with `wrangler secret put`): VAULT_CONTROL_ADMIN_TOKEN.
+{
+  "name": "ouro-vault-control",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "VAULT_SERVER_URL": "https://vault.ouro.bot",
+    "ALLOWED_EMAIL_DOMAIN": "ouro.bot"
+  }
+}

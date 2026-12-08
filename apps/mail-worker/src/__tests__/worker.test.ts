@@ -46,4 +46,64 @@ describe("mail worker", () => {
   it("builds the ACS sender-username client for the mail domain", () => {
     expect(services(env, azure() as unknown as typeof globalThis.fetch).senderUsernames.ensure).toBeTypeOf("function")
   })
+
+  it("supports pure Cloudflare R2 mode, dual-read migration mode, and Cloudflare Email Sending", async () => {
+    const store = new Map<string, string>()
+    const r2 = {
+      async get(key: string) {
+        const value = store.get(key)
+        if (!value) return null
+        const bytes = new TextEncoder().encode(value)
+        return { arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), httpEtag: '"e1"' }
+      },
+      async put(key: string, value: string) {
+        store.set(key, value)
+        return { key }
+      },
+      async list() {
+        return { objects: [...store.keys()].map((key) => ({ key })), truncated: false }
+      },
+    }
+
+    // Auto-selects r2 when MAIL_R2 is bound and AZURE_CLIENT_SECRET is absent
+    const r2Env: MailWorkerEnv = {
+      MAIL_DOMAIN: "ouro.example.test",
+      MAIL_CONTAINER: "ouro-mailroom",
+      MAIL_REGISTRY_BLOB: "registry/mailroom.json",
+      MAIL_CONTROL_ADMIN_TOKEN: "token",
+      MAIL_R2: r2,
+      SEND_EMAIL: { send: vi.fn(async () => ({ messageId: "m-1" })) },
+    }
+    const r2Health = await worker.fetch(new Request("https://mail.example.test/health"), r2Env)
+    expect(await r2Health.json()).toMatchObject({ ok: true, storage: "cloudflare-r2", mailboxes: 0 })
+    const r2Ensure = await worker.fetch(
+      new Request("https://mail.example.test/v1/mailboxes/ensure", {
+        method: "POST",
+        headers: { authorization: "Bearer token" },
+        body: JSON.stringify({ agentId: "ada" }),
+      }),
+      r2Env,
+    )
+    expect(r2Ensure.status).toBe(200)
+    expect(services(r2Env).outboundSender).toBeDefined()
+    expect(services({ ...r2Env, SEND_EMAIL: undefined }).outboundSender).toBeUndefined()
+    expect(services({ ...env, SEND_EMAIL: r2Env.SEND_EMAIL }, azure() as unknown as typeof globalThis.fetch).outboundSender).toBeDefined()
+
+    // Explicit r2 without MAIL_R2 throws
+    expect(() => services({ ...r2Env, MAIL_STORAGE_BACKEND: "r2", MAIL_R2: undefined })).toThrow("MAIL_R2 binding is required")
+    // Explicit r2-dual without MAIL_R2 throws
+    expect(() => services({ ...env, MAIL_STORAGE_BACKEND: "r2-dual", MAIL_R2: undefined }, azure() as unknown as typeof globalThis.fetch)).toThrow("MAIL_R2 binding is required")
+
+    // Dual-read mode with and without Cloudflare Email Sending API
+    const dualNoSend = services({ ...env, MAIL_STORAGE_BACKEND: "r2-dual", MAIL_R2: r2 }, azure() as unknown as typeof globalThis.fetch)
+    expect(dualNoSend.storage.kind).toBe("cloudflare-r2")
+    expect(dualNoSend.outboundSender).toBeUndefined()
+
+    const dualApiSend = services(
+      { ...env, MAIL_STORAGE_BACKEND: "r2-dual", MAIL_R2: r2, CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_EMAIL_API_TOKEN: "tok", AZURE_TENANT_ID: undefined, AZURE_CLIENT_ID: undefined, AZURE_CLIENT_SECRET: undefined },
+      azure() as unknown as typeof globalThis.fetch,
+    )
+    expect(dualApiSend.outboundSender).toBeDefined()
+    await expect(dualApiSend.senderUsernames.ensure("ada")).resolves.toBeUndefined()
+  })
 })

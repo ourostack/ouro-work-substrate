@@ -49,7 +49,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      - run: npx --yes wrangler@4.156.2 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker" --config apps/mail-worker/wrangler.jsonc
+      - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker" --config apps/mail-worker/wrangler.jsonc
+      - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker-cf" --config apps/mail-worker/wrangler.cloudflare.jsonc
+      - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/vault-control" --config apps/vault-control/wrangler.jsonc
+      - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/trip-control" --config apps/trip-control/wrangler.jsonc
       - run: node apps/mail-worker/workerd-check/check.mts
 
   publish-work-protocol:

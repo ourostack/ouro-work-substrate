@@ -1,0 +1,39 @@
+// Cloudflare Container deployment for Vaultwarden (vault.ouro.bot).
+// Secrets (set with `wrangler secret put` before deploying):
+//   DATABASE_URL  external Postgres connection string (e.g. Neon/Supabase free tier)
+//   ADMIN_TOKEN   Vaultwarden admin token
+//   RSA_KEY_PEM   preserved rsa_key.pem from ~/ouro-vault-backups/share-20261116/rsa_key.pem
+{
+  "name": "ouro-vault",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "vars": {
+    "VAULT_DOMAIN": "https://vault.ouro.bot"
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "VAULT_CONTAINER",
+        "class_name": "VaultContainer"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["VaultContainer"]
+    }
+  ],
+  "containers": [
+    {
+      "name": "ouro-vault",
+      "class_name": "VaultContainer",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ]
+}
