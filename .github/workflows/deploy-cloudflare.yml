@@ -1,0 +1,58 @@
+name: Deploy Cloudflare Workers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths:
+      - "packages/work-protocol/**"
+      - "apps/mail-worker/**"
+      - "apps/vault-control/**"
+      - "apps/trip-control/**"
+      - ".github/workflows/deploy-cloudflare.yml"
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Deploy Cloudflare Workers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Check Cloudflare deploy token
+        id: cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN is not configured; verifying Worker bundles with --dry-run."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Dry-run Worker bundles
+        if: steps.cf.outputs.live != 'true'
+        run: |
+          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker-cf" --config apps/mail-worker/wrangler.cloudflare.jsonc
+          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/vault-control" --config apps/vault-control/wrangler.jsonc
+          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/trip-control" --config apps/trip-control/wrangler.jsonc
+      - name: Deploy Cloudflare Workers
+        if: steps.cf.outputs.live == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          npx --yes wrangler@4.170.0 deploy --config apps/mail-worker/wrangler.cloudflare.jsonc
+          npx --yes wrangler@4.170.0 deploy --config apps/vault-control/wrangler.jsonc
+          npx --yes wrangler@4.170.0 deploy --config apps/trip-control/wrangler.jsonc

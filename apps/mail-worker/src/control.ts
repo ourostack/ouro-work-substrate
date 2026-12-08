@@ -6,7 +6,8 @@ import {
   type MailroomPublicEnsureResult,
 } from "@ouro.bot/work-protocol"
 import type { AcsSenderUsernames } from "./acs"
-import type { BlobContainer } from "./azure"
+import { PreconditionFailedError, type BlobContainer } from "./azure"
+import { validateOutboundMessage, type OutboundMailMessage, type OutboundMailSender } from "./cloudflare-email"
 import { logEvent } from "./log"
 import { handleOutboundEvents, OUTBOUND_EVENTS_PATH } from "./outbound"
 import type { RegistryStore } from "./registry"
@@ -15,6 +16,10 @@ import type { RegistryStore } from "./registry"
 // and delegated source grants. It writes public keys to the registry and returns new private keys exactly once; the
 // caller stores them in the owning agent's vault. Nothing here keeps a private key.
 
+export type ControlStorageDescriptor =
+  | { kind?: "azure-blob"; azureAccountUrl: string; container: string; registryBlob: string }
+  | { kind: "cloudflare-r2"; bucket: string; registryBlob: string }
+
 export interface ControlOptions {
   registry: RegistryStore
   /** The mail container, where ACS delivery reports update the harness's outbound records. */
@@ -22,8 +27,9 @@ export interface ControlOptions {
   adminToken: string
   domain: string
   /** Where the registry and mail live, returned so the harness can read mail without more config. */
-  storage: { azureAccountUrl: string; container: string; registryBlob: string }
+  storage: ControlStorageDescriptor
   senderUsernames?: AcsSenderUsernames
+  outboundSender?: OutboundMailSender
 }
 
 class BadRequest extends Error {}
@@ -88,6 +94,32 @@ function sameToken(given: string, expected: string): boolean {
   return timingSafeEqual(digest(given), digest(expected))
 }
 
+function storageFields(storage: ControlStorageDescriptor, domain: string, revision: string) {
+  if (storage.kind === "cloudflare-r2") {
+    return {
+      publicRegistry: {
+        kind: "cloudflare-r2",
+        bucket: storage.bucket,
+        blob: storage.registryBlob,
+        domain,
+        revision,
+      },
+      blobStore: { kind: "cloudflare-r2", bucket: storage.bucket },
+    }
+  }
+  return {
+    publicRegistry: {
+      kind: "azure-blob",
+      azureAccountUrl: storage.azureAccountUrl,
+      container: storage.container,
+      blob: storage.registryBlob,
+      domain,
+      revision,
+    },
+    blobStore: { kind: "azure-blob", azureAccountUrl: storage.azureAccountUrl, container: storage.container },
+  }
+}
+
 function mailboxResponse(options: ControlOptions, result: MailroomPublicEnsureResult & { revision: string }, extra: Record<string, unknown>): Response {
   const mailbox = result.registry.mailboxes.find((entry) => normalizeMailAddress(entry.canonicalAddress) === normalizeMailAddress(result.mailboxAddress))
   const sourceGrant = result.sourceAlias
@@ -104,20 +136,33 @@ function mailboxResponse(options: ControlOptions, result: MailroomPublicEnsureRe
     revision: result.revision,
     mailbox,
     ...(sourceGrant ? { sourceGrant } : {}),
-    publicRegistry: {
-      kind: "azure-blob",
-      azureAccountUrl: options.storage.azureAccountUrl,
-      container: options.storage.container,
-      blob: options.storage.registryBlob,
-      domain: options.domain,
-      revision: result.revision,
-    },
-    blobStore: { kind: "azure-blob", azureAccountUrl: options.storage.azureAccountUrl, container: options.storage.container },
+    ...storageFields(options.storage, options.domain, result.revision),
   })
 }
 
+function stringListField(value: unknown, name: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
+    throw new BadRequest(`${name} must be an array of email strings`)
+  }
+  return value as string[]
+}
+
+function decodeBlobKey(pathname: string): string {
+  const raw = pathname.slice("/v1/blobs/".length)
+  const key = decodeURIComponent(raw)
+  if (!key || key.startsWith("/") || key.includes("..")) throw new BadRequest("invalid blob key")
+  return key
+}
+
+function isAuthorized(request: Request, adminToken: string): boolean {
+  const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? ""
+  return Boolean(adminToken) && sameToken(token, adminToken)
+}
+
 export async function handleControlRequest(request: Request, options: ControlOptions): Promise<Response> {
-  const { pathname } = new URL(request.url)
+  const url = new URL(request.url)
+  const { pathname } = url
   try {
     if (request.method === "GET" && pathname === "/health") {
       const { registry, revision } = await options.registry.read()
@@ -125,6 +170,7 @@ export async function handleControlRequest(request: Request, options: ControlOpt
         ok: true,
         service: "ouro-mail",
         domain: registry.domain,
+        storage: options.storage.kind === "cloudflare-r2" ? "cloudflare-r2" : "azure-blob",
         mailboxes: registry.mailboxes.length,
         sourceGrants: registry.sourceGrants.length,
         revision,
@@ -133,11 +179,65 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     if (request.method === "POST" && pathname === OUTBOUND_EVENTS_PATH) {
       return await handleOutboundEvents(await readJson(request), options.blobs)
     }
+
     const isEnsure = request.method === "POST" && pathname === "/v1/mailboxes/ensure"
     const isRotate = request.method === "POST" && pathname === "/v1/mailboxes/rotate-keys"
-    if (!isEnsure && !isRotate) return json(404, { ok: false, error: "not found" })
-    const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? ""
-    if (!options.adminToken || !sameToken(token, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
+    const isOutboundSend = request.method === "POST" && pathname === "/v1/outbound/send"
+    const isBlobList = request.method === "GET" && pathname === "/v1/blobs"
+    const isBlobObject = (request.method === "GET" || request.method === "PUT") && pathname.startsWith("/v1/blobs/")
+
+    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject) {
+      return json(404, { ok: false, error: "not found" })
+    }
+    if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
+
+    if (isBlobList) {
+      const prefix = url.searchParams.get("prefix") ?? ""
+      return json(200, { ok: true, blobs: await options.blobs.list(prefix) })
+    }
+
+    if (isBlobObject) {
+      const key = decodeBlobKey(pathname)
+      if (request.method === "GET") {
+        const blob = await options.blobs.get(key)
+        if (!blob) return json(404, { ok: false, error: "blob not found" })
+        return new Response(new Uint8Array(blob.body), {
+          status: 200,
+          headers: {
+            "content-type": "application/json",
+            ...(blob.etag ? { etag: blob.etag } : {}),
+          },
+        })
+      }
+      const text = await request.text()
+      const ifMatch = request.headers.get("if-match") ?? undefined
+      const ifNoneMatch = request.headers.get("if-none-match") ?? undefined
+      try {
+        await options.blobs.put(key, text, { ...(ifMatch ? { ifMatch } : {}), ...(ifNoneMatch ? { ifNoneMatch } : {}) })
+      } catch (error) {
+        if (error instanceof PreconditionFailedError) return json(412, { ok: false, error: error.message })
+        throw error
+      }
+      return json(200, { ok: true, key })
+    }
+
+    if (isOutboundSend) {
+      if (!options.outboundSender) return json(501, { ok: false, error: "outbound mail sender is not configured" })
+      const body = await readBody(request)
+      const message: OutboundMailMessage = {
+        from: typeof body.from === "string" ? body.from : "",
+        to: stringListField(body.to, "to") ?? [],
+        cc: stringListField(body.cc, "cc"),
+        bcc: stringListField(body.bcc, "bcc"),
+        replyTo: textField(body.replyTo, "replyTo", 320),
+        subject: typeof body.subject === "string" ? body.subject : "",
+        text: typeof body.text === "string" ? body.text : "",
+        html: typeof body.html === "string" ? body.html : undefined,
+      }
+      fromRequest(() => validateOutboundMessage(message, options.domain))
+      const sent = await options.outboundSender.send(message)
+      return json(202, { ok: true, ...sent })
+    }
 
     const body = await readBody(request)
     const agentId = agentIdField(body.agentId)

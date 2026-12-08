@@ -77,6 +77,7 @@ Then read:
 - [Operations](docs/operations.md): deploy, smoke, rollback, scaling, and token rotation.
 - [Production Readiness](docs/production-readiness.md): the checklist for deciding whether a change keeps the production bar.
 - [Azure Deployment](docs/deployment-azure.md): the cloud shape and why each Azure piece exists.
+- [Cloudflare Migration](docs/cloudflare-migration.md): R2 mail storage, Cloudflare Email Sending, Workers for vault-control and trip-control, and Vaultwarden cutover steps.
 - [Deployment Story](docs/deployment-story.md): what has been proven, what remains gated, and what changed over time.
 - [Branding Boundary](docs/branding.md): Ouro vs. Ouroboros, and how to talk about the product without blurring the system.
 
