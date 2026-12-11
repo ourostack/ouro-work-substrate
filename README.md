@@ -22,9 +22,10 @@ This repo owns the hosted pieces of the work substrate:
 
 - `packages/work-protocol`: shared records, routing helpers, encryption helpers, Screener/Imbox placement, registry logic, and machine-readable contracts published to npm as `@ouro.bot/work-protocol` so the harness and these services share one copy. Its JSON Schema, OpenAPI document and golden fixtures are the wire contract; see [docs/work-protocol.md](docs/work-protocol.md).
 - `crates/ouro-work-protocol`: the Rust implementation of that contract, tested against the same schema and fixtures.
-- `apps/mail-worker`: the Cloudflare Worker `ouro-mail`. Its `email` handler takes each message Cloudflare Email Routing receives for `*@ouro.bot` and stores it encrypted; its `fetch` handler is mail control, which creates native agent mailboxes and delegated source grants and returns newly generated private keys exactly once.
-- `apps/vault-control`: authenticated Vaultwarden account creation.
-- `infra/azure`: Blob Storage, Azure Communication Services, Container Apps for vault-control and trip-control, the mail Worker's Azure access, and deployment templates.
+- `apps/mail-worker`: the Cloudflare Worker `ouro-mail` on `mail.ouro.bot`. Its `email` handler takes each message Cloudflare Email Routing receives for `*@ouro.bot` and stores it encrypted in Cloudflare R2 (`ouro-mailroom`); its `fetch` handler serves mail control (native agent mailboxes, delegated source grants, R2 blob API, and Cloudflare Email Sending outbound delivery) and returns newly generated private keys exactly once.
+- `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated Vaultwarden account creation.
+- `apps/trip-control`: Cloudflare Worker `ouro-trip-control` backed by R2 bucket `ouro-trips`.
+- `infra/cloudflare`: Cloudflare Container / Tunnel configs for Vaultwarden. (Historical Azure templates in `infra/azure` are retired.)
 
 The local Ouroboros harness still owns the agent runtime, CLI, local senses, bounded read tools, setup guidance, and Ouro Mailbox UI. Hosted code belongs here; agent habitation code belongs there.
 
@@ -43,11 +44,13 @@ Native agent mail, such as `slugger@ouro.bot`, starts in Screener. Delegated hum
 
 ## Production State
 
-- Mail: Cloudflare Email Routing receives mail for `ouro.bot` (its MX records, its SMTP and TLS) and hands every message to the `ouro-mail` Worker, which also serves mail control over HTTPS. The Worker is deployed with `wrangler`; see [Operations](docs/operations.md#cloudflare-mail-worker).
-- Vault Control: authenticated Vaultwarden account creation, on Azure Container Apps.
-- Storage: Azure Blob Storage with encrypted mail records and the public registry.
-- Outbound mail: Azure Communication Services, with delivery reports posted to the Worker through Event Grid.
-- Deploys: runtime, infrastructure, and workflow changes on `main` deploy to Azure automatically after green CI through GitHub OIDC. Docs-only changes pass CI but skip Azure rollout.
+Ouro Work Substrate runs 100% on Cloudflare (Azure Container Apps, Postgres, ACR, ACS, and Blob Storage are retired):
+
+- Mail: Cloudflare Email Routing receives mail for `ouro.bot` (its MX records, SMTP, and TLS) and hands every message to the `ouro-mail` Worker on `mail.ouro.bot`, which also serves mail control and outbound mail over HTTPS.
+- Storage: Cloudflare R2 bucket `ouro-mailroom` stores encrypted mail records and the public registry (`registry/mailroom.json`), and `ouro-trips` backs trip-control.
+- Outbound mail: Cloudflare Email Sending (`SEND_EMAIL` binding, `POST /v1/outbound/send`) on DNS-verified `ouro.bot`.
+- Vault Control & Trip Control: Cloudflare Workers (`ouro-vault-control` and `ouro-trip-control`).
+- Deploys: changes on `main` deploy all three Cloudflare Workers via `.github/workflows/deploy-cloudflare.yml` (or manually with `wrangler`; see [Operations](docs/operations.md#cloudflare-mail-worker)).
 
 HEY forwarding/export, browser auth/MFA, human-controlled live mail sends, and autonomous sending remain explicit human-at-keyboard gates.
 
@@ -58,9 +61,9 @@ npm install
 npm run ci:local
 ```
 
-`ci:local` runs the same spine that matters in CI: TypeScript build, Vitest tests, and Bicep validation. GitHub CI additionally builds the vault-control Docker image and checks that the mail Worker bundles and that mail it seals in workerd opens in Node.
+`ci:local` runs the same spine that matters in CI: TypeScript build, Vitest tests with 100% coverage, tool tests, and Wrangler dry-run bundle checks for all Workers. GitHub CI additionally runs `node apps/mail-worker/workerd-check/check.mts` to prove that mail sealed in workerd opens in Node.
 
-The Azure services use explicit CLI arguments and committed deployment templates, and the mail Worker's settings are committed in `apps/mail-worker/wrangler.jsonc`. Do not introduce secret-bearing environment-variable config as the durable contract.
+All Worker settings are committed in `apps/*/wrangler.jsonc`. Do not introduce secret-bearing environment-variable config as the durable contract.
 
 ## The agent door
 

@@ -22,9 +22,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
-      - run: az bicep build --file infra/azure/main.bicep
-      - run: az bicep build --file infra/azure/registry.bicep
-      - run: docker build -f apps/vault-control/Dockerfile -t ouro-vault-control:ci .
 
   coverage:
     runs-on: ubuntu-latest

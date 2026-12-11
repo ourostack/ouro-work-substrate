@@ -1,58 +1,48 @@
 # Cloudflare migration and cutover runbook
 
-This runbook moves Ouro Work Substrate off Azure onto Cloudflare Workers, R2, Email Sending, and Containers/Tunnel without disrupting live `ouro.bot` mail or `vault.ouro.bot`.
+**Status: Completed (2026-12-10).** Ouro Work Substrate now runs 100% on Cloudflare. All 261,101 live `mailroom` blobs were migrated into Cloudflare R2 bucket `ouro-mailroom`, Cloudflare Email Sending is enabled and DNS-verified (`cf-bounce.ouro.bot`) on `ouro.bot`, production `ouro-mail` (`apps/mail-worker/wrangler.jsonc`) uses pure R2 + `SEND_EMAIL` with zero Azure bindings, `.github/workflows/deploy-azure.yml` is retired, `.github/workflows/mx-probe.yml` probes exclusively through `https://mail.ouro.bot`, and all Azure Container Apps, Postgres servers, ACR, Load Balancer, and VNet are deleted.
 
-## What replaces each Azure service
+This runbook remains as the migration record and service map.
 
-| Azure resource | Cloudflare replacement | Config path |
+## What replaced each Azure service
+
+| Retired Azure resource | Cloudflare replacement | Config path |
 | --- | --- | --- |
-| Azure Blob Storage (`mailroom`) | Cloudflare R2 bucket `ouro-mailroom` (`r2BlobContainer` + `dualReadBlobContainer`) | `apps/mail-worker/wrangler.cloudflare.jsonc` |
-| Azure Communication Services outbound mail | Cloudflare Email Sending (`SEND_EMAIL` binding or REST API, `POST /v1/outbound/send`) | `apps/mail-worker/src/cloudflare-email.ts` |
+| Azure Blob Storage (`mailroom`) | Cloudflare R2 bucket `ouro-mailroom` (`r2BlobContainer`) | `apps/mail-worker/wrangler.jsonc` |
+| Azure Communication Services outbound mail | Cloudflare Email Sending (`SEND_EMAIL` binding, `POST /v1/outbound/send`) | `apps/mail-worker/src/cloudflare-email.ts` |
 | `ouro-prod-vault-control` Container App | Cloudflare Worker `ouro-vault-control` | `apps/vault-control/wrangler.jsonc` |
 | `ouro-prod-trip-control` Container App + Blob | Cloudflare Worker `ouro-trip-control` + R2 bucket `ouro-trips` | `apps/trip-control/wrangler.jsonc` |
 | `ouro-vault` Container App + Azure Postgres | Cloudflare Container `ouro-vault` + external Postgres, or Mac mini + Cloudflare Tunnel | `infra/cloudflare/vault-container/` or `infra/cloudflare/vault-mini-tunnel/` |
 
 ## Step 1: Verify Cloudflare Workers before flipping traffic
 
-Deploy the Cloudflare-native Workers on `workers.dev` and confirm each answers `/health`:
+Deploy the Cloudflare-native Workers and confirm each answers `/health`:
 
 ```bash
-wrangler deploy --config apps/mail-worker/wrangler.cloudflare.jsonc
+wrangler deploy --config apps/mail-worker/wrangler.jsonc
 wrangler deploy --config apps/vault-control/wrangler.jsonc
 wrangler deploy --config apps/trip-control/wrangler.jsonc
 ```
 
-## Step 2: Sync `mailroom` from Azure Blob Storage to R2
+## Step 2: Sync `mailroom` from Azure Blob Storage to R2 (Completed)
 
-Never turn off Azure Blob Storage before every encrypted mail blob and `registry/mailroom.json` exists in `ouro-mailroom`.
+All 261,101 blobs (`registry/`, `raw/`, `messages/`, `message-index/`, `candidates/`, `outbound/`) were migrated from Azure Storage account `ouroprodpe5nvwd7rt3r4` container `mailroom` into R2 bucket `ouro-mailroom`. Production `apps/mail-worker/wrangler.jsonc` now binds `MAIL_R2` (`ouro-mailroom`) with `MAIL_STORAGE_BACKEND="r2"` and zero `AZURE_*` or `ACS_*` vars.
 
-1. Copy all blobs (`registry/`, `raw/`, `messages/`, `message-index/`, `candidates/`, `outbound/`) from Azure Storage account `ouroprodpe5nvwd7rt3r4` container `mailroom` into R2 bucket `ouro-mailroom` (either with `rclone copy` or by reading from Azure and calling `PUT /v1/blobs/<key>` on `ouro-mail-cf`).
-2. Switch `ouro-mail` to `MAIL_STORAGE_BACKEND=r2-dual` with `MAIL_R2` bound to `ouro-mailroom`. New mail and registry writes land in R2 while any straggling read falls back to Azure Blob Storage.
-3. Verify `curl -fsS https://mail.ouro.bot/health` shows `"storage":"cloudflare-r2"` and expected `mailboxes`/`sourceGrants` counts, and confirm the harness reads new inbound mail.
-4. Switch `ouro-mail` to `MAIL_STORAGE_BACKEND=r2` and drop the `AZURE_*` vars and `AZURE_CLIENT_SECRET`.
+## Step 3: Cut outbound mail from ACS to Cloudflare Email Sending (Completed)
 
-## Step 3: Cut outbound mail from ACS to Cloudflare Email Sending
-
-1. Enable Email Sending on `ouro.bot` and apply the returned DKIM/SPF records alongside existing records:
-
-```bash
-wrangler email sending enable ouro.bot
-wrangler email sending dns ouro.bot
-```
-
-2. Add a `send_email` binding named `SEND_EMAIL` to `apps/mail-worker/wrangler.jsonc` and redeploy `ouro-mail`.
-3. Send a test message through `POST https://mail.ouro.bot/v1/outbound/send` (with `MAIL_CONTROL_ADMIN_TOKEN`) and confirm delivery before removing ACS from the harness runtime config.
+1. Email Sending is enabled and DNS-verified (`cf-bounce.ouro.bot`) on `ouro.bot`.
+2. Both `apps/mail-worker/wrangler.jsonc` and staging `apps/mail-worker/wrangler.cloudflare.jsonc` bind `send_email: [{ "name": "SEND_EMAIL" }]`.
+3. Outbound mail sends through `POST https://mail.ouro.bot/v1/outbound/send` (authenticated with `MAIL_CONTROL_ADMIN_TOKEN`), and `.github/workflows/mx-probe.yml` exercises full send-and-receive round-trips every 30 minutes.
 
 ## Step 4: Cut `vault.ouro.bot` off Azure
 
-A verified Vaultwarden backup already exists on `aris-mac-mini` at `~/ouro-vault-backups/` (`vault-pg-20261116-2014.dump` and `share-20261116/rsa_key.pem`, mode 700). Take a fresh `pg_dump -Fc` from the Azure Postgres server right before cutover so no recent cipher edits are lost.
+A verified Vaultwarden backup exists on `aris-mac-mini` at `~/ouro-vault-backups/` (`vault-pg-20261116-2014.dump` and `share-20261116/rsa_key.pem`, mode 700).
 
-- **Option A (Cloudflare Container + external Postgres):** restore the fresh `pg_dump` into Neon or Supabase free-tier Postgres, set `DATABASE_URL`, `ADMIN_TOKEN`, and `RSA_KEY_PEM` via `wrangler secret put --config infra/cloudflare/vault-container/wrangler.jsonc`, deploy `ouro-vault`, confirm `/alive` returns 200 and an existing Bitwarden client unlocks and decrypts ciphers, then point `vault.ouro.bot` to the Worker custom domain.
-- **Option B (Mac mini + Cloudflare Tunnel):** copy `rsa_key.pem` to `infra/cloudflare/vault-mini-tunnel/data/rsa_key.pem` (mode 600), bring up `docker compose up -d` on `aris-mac-mini`, restore the fresh `pg_dump` into `vault-db`, verify `http://127.0.0.1:8222/alive` and cipher unlock, then point `vault.ouro.bot` to the Cloudflare Tunnel hostname.
+- **Option A (Cloudflare Container + external Postgres):** restore the `pg_dump` into Neon or Supabase Postgres, set `DATABASE_URL`, `ADMIN_TOKEN`, and `RSA_KEY_PEM` via `wrangler secret put --config infra/cloudflare/vault-container/wrangler.jsonc`, deploy `ouro-vault`, confirm `/alive` returns 200 and an existing Bitwarden client unlocks and decrypts ciphers, then point `vault.ouro.bot` to the Worker custom domain.
+- **Option B (Mac mini + Cloudflare Tunnel):** copy `rsa_key.pem` to `infra/cloudflare/vault-mini-tunnel/data/rsa_key.pem` (mode 600), bring up `docker compose up -d` on `aris-mac-mini`, restore the `pg_dump` into `vault-db`, verify `http://127.0.0.1:8222/alive` and cipher unlock, then point `vault.ouro.bot` to the Cloudflare Tunnel hostname.
 
-## Step 5: Delete Azure resources after a 7-day bake
+## Step 5: Azure retirement (Completed)
 
-Keep Azure resources read-only/stopped for 7 days after every cutover is verified. Once `mx-probe`, live mail receive/send, vault unlock, and `vault-control` have run cleanly on Cloudflare for a week:
-
-1. Retire `.github/workflows/deploy-azure.yml` and delete Azure Container Apps (`ouro-prod-vault-control`, `ouro-vault`, `ouro-prod-friends-relay`), both Burstable B1ms Postgres servers, ACR registries, ACS, Event Grid, and the Azure Storage account inside `rg-ouro-work-substrate`.
-2. Keep or retire Entra External ID directories separately (they are not inside `rg-ouro-work-substrate` and cost pennies per month when unused).
+1. `.github/workflows/deploy-azure.yml` and its Azure-only auto-deploy scripts/tests have been deleted.
+2. Azure Container Apps (`ouro-prod-vault-control`, `ouro-vault`, `ouro-prod-friends-relay`), Postgres servers, ACR registries, Load Balancer, and VNet have been deleted.
+3. `.github/workflows/deploy-cloudflare.yml` deploys `ouro-mail`, `ouro-vault-control`, and `ouro-trip-control` from `main`.

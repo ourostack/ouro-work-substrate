@@ -45,7 +45,7 @@ jobs:
       - name: Dry-run Worker bundles
         if: steps.cf.outputs.live != 'true'
         run: |
-          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker-cf" --config apps/mail-worker/wrangler.cloudflare.jsonc
+          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker" --config apps/mail-worker/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/vault-control" --config apps/vault-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/trip-control" --config apps/trip-control/wrangler.jsonc
       - name: Deploy Cloudflare Workers
@@ -53,6 +53,6 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
-          npx --yes wrangler@4.170.0 deploy --config apps/mail-worker/wrangler.cloudflare.jsonc
+          npx --yes wrangler@4.170.0 deploy --config apps/mail-worker/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/vault-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/trip-control/wrangler.jsonc

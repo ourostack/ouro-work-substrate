@@ -45,13 +45,13 @@ If you are here to operate production:
 
 0. Never turn off Email Routing for `ouro.bot` or change its catch-all rule away from the `ouro-mail` Worker. It is the only way mail reaches `ouro.bot`: on 2026-12-06 the old Azure MX was switched off by hand and mail was down for about 9 hours. If something there looks wrong, tell Slugger instead.
 1. Start in `docs/operations.md`.
-2. Verify GitHub Actions before touching Azure by hand.
-3. Prefer rerunning the deploy workflow over local one-off deployments.
+2. Verify GitHub Actions before touching Cloudflare by hand.
+3. Prefer rerunning `deploy-cloudflare.yml` over local one-off deployments.
 4. Never paste secrets into docs, commits, PR bodies, or logs.
 
 ## Trust Invariants
 
-- Private mail keys belong in the owning agent vault, not in Blob Storage, GitHub, Container Apps, logs, or local scratch files.
+- Private mail keys belong in the owning agent vault, not in R2 storage, GitHub, Cloudflare Workers, logs, or local scratch files.
 - Mail Control returns newly generated private keys exactly once.
 - Mail ingress stores encrypted raw MIME and encrypted parsed private envelopes.
 - Unknown native inbound mail goes to Screener.
@@ -62,11 +62,12 @@ If you are here to operate production:
 ## Repo Map
 
 - `packages/work-protocol`: the shared language. If a concept crosses service/runtime boundaries, it probably starts here.
-- `apps/mail-worker`: the Cloudflare Worker `ouro-mail`. It takes inbound mail from Email Routing, seals it into encrypted Blob storage, and serves authenticated mailbox and source-grant provisioning.
+- `apps/mail-worker`: the Cloudflare Worker `ouro-mail` on `mail.ouro.bot`. It takes inbound mail from Email Routing, seals it into encrypted R2 storage (`ouro-mailroom`), sends outbound mail via Cloudflare Email Sending (`SEND_EMAIL`), and serves authenticated mailbox and source-grant provisioning.
 - `tools/mail-control-ax`: the agent door to mail-control, declared in `actions/` and checked by the Ouro AX X-ray.
-- `apps/vault-control`: authenticated vault account creation.
-- `infra/azure`: the deployable Azure shape.
-- `.github/workflows`: CI and deployment. Main deploys automatically only after CI succeeds.
+- `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated vault account creation.
+- `apps/trip-control`: Cloudflare Worker `ouro-trip-control` backed by R2 (`ouro-trips`).
+- `infra/cloudflare`: Cloudflare deployment configs for Vaultwarden. (Historical Azure templates in `infra/azure` are retired.)
+- `.github/workflows`: CI, Ouro AX X-ray, protocol parity, `mx-probe`, and Cloudflare Worker deployment (`deploy-cloudflare.yml`).
 - `docs`: the reference shelf. Keep it pleasant enough that agents actually read it.
 
 ## How To Leave The Place Better
