@@ -4,8 +4,8 @@ name: MX probe
 # tools/mx-probe-alert tells Slugger. Recovery: docs/mail-recovery-runbook.md.
 #
 # mx: every MX record for ouro.bot is Cloudflare Email Routing's.
-# round-trip: a real message sent through Azure Communication Services to the probe mailbox lands in the mailroom
-#   container, through Cloudflare Email Routing and the ouro-mail Worker.
+# round-trip: a real message sent through Cloudflare Email Sending (https://mail.ouro.bot/v1/outbound/send) to
+#   the probe mailbox lands in the ouro-mailroom R2 bucket, through Cloudflare Email Routing and the ouro-mail Worker.
 #   The probe mailbox, mailcheck-20261207@ouro.bot, is a throwaway made when the mail Worker went live; nobody
 #   holds its private key and nobody reads it. The probe only checks that its index entry appears.
 on:
@@ -29,41 +29,38 @@ jobs:
           fi
 
   round-trip:
-    # Azure trusts this repo's main branch, not pull requests, so a PR run checks only the MX records.
+    # Pull requests check only MX records and do not send live probe mail.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    permissions:
-      id-token: write
     env:
-      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      MAIL_WORKER_URL: https://mail.ouro.bot
       PROBE: mailcheck-20261207
     steps:
-      - uses: azure/login@v3
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-
       - name: Send a message to the probe mailbox and wait for it to land
+        env:
+          MAIL_CONTROL_ADMIN_TOKEN: ${{ secrets.MAIL_CONTROL_ADMIN_TOKEN }}
         run: |
           set -euo pipefail
-          umask 077
-          comm="ouro-${{ vars.AZURE_ENVIRONMENT_NAME || 'prod' }}-communication"
-          account="$(az storage account list -g "$RG" --query "[0].name" -o tsv)"
-          connection="$(az communication list-key -g "$RG" -n "$comm" --query primaryConnectionString -o tsv)"
-          key="$(az storage account keys list -g "$RG" -n "$account" --query "[0].value" -o tsv)"
-          echo "::add-mask::$connection"
-          echo "::add-mask::$key"
+          : "${MAIL_CONTROL_ADMIN_TOKEN:?MAIL_CONTROL_ADMIN_TOKEN secret is required}"
           sent_ms="$(( $(date -u +%s) * 1000 ))"
-          az communication email send --connection-string "$connection" \
-            --sender "$PROBE@ouro.bot" --to "$PROBE@ouro.bot" \
-            --subject "Inbound mail probe $(date -u +%FT%TZ)" --text "Inbound mail probe from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            --wait-until started -o none
+          payload="$(jq -n \
+            --arg from "$PROBE@ouro.bot" \
+            --arg to "$PROBE@ouro.bot" \
+            --arg subject "Inbound mail probe $(date -u +%FT%TZ)" \
+            --arg text "Inbound mail probe from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{from: $from, to: [$to], subject: $subject, text: $text}')"
+          send_resp="$(curl -fsS -X POST "$MAIL_WORKER_URL/v1/outbound/send" \
+            -H "Authorization: Bearer $MAIL_CONTROL_ADMIN_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "$payload")"
+          echo "sent probe messageId=$(jq -r '.messageId // "unknown"' <<<"$send_resp")"
           # Index entries sort newest first: their name starts with 9999999999999 minus the received time in ms.
           for _ in $(seq 1 30); do
-            newest="$(az storage blob list --account-name "$account" --account-key "$key" -c mailroom \
-              --prefix "message-index/$PROBE/" --num-results 1 --query "[0].name" -o tsv 2>/dev/null || true)"
+            newest="$(curl -fsS \
+              -H "Authorization: Bearer $MAIL_CONTROL_ADMIN_TOKEN" \
+              "$MAIL_WORKER_URL/v1/blobs?prefix=message-index/$PROBE/" 2>/dev/null \
+              | jq -r '(.blobs // []) | sort | .[0] // empty' 2>/dev/null || true)"
             sort_key="${newest#"message-index/$PROBE/"}"; sort_key="${sort_key%%__*}"
             if [[ "$sort_key" =~ ^[0-9]{13}$ ]]; then
               received_ms="$(( 9999999999999 - 10#$sort_key ))"
@@ -73,4 +70,4 @@ jobs:
             fi
             sleep 10
           done
-          echo "::error::a probe message sent to $PROBE@ouro.bot did not land in the mailroom container within 5 minutes"; exit 1
+          echo "::error::a probe message sent to $PROBE@ouro.bot did not land in R2 ouro-mailroom within 5 minutes"; exit 1

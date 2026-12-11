@@ -1,6 +1,5 @@
-// 100%-Cloudflare mail Worker config (R2 storage + Cloudflare Email Sending, zero Azure bindings).
-// Staging deployment runs on workers.dev (`ouro-mail-cf`) until R2 sync and Email Sending DNS verification complete;
-// then flip `name` to `ouro-mail` and bind `mail.ouro.bot` per docs/cloudflare-migration.md.
+// Staging 100%-Cloudflare mail Worker config (`ouro-mail-cf` on workers.dev), kept in sync with production
+// `apps/mail-worker/wrangler.jsonc` (R2 storage + Cloudflare Email Sending, zero Azure bindings).
 {
   "name": "ouro-mail-cf",
   "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
@@ -13,6 +12,11 @@
     {
       "binding": "MAIL_R2",
       "bucket_name": "ouro-mailroom"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "SEND_EMAIL"
     }
   ],
   "vars": {
