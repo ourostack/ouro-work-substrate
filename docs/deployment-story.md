@@ -6,10 +6,10 @@ This doc is the record of how the deploy story changed. Keep it honest. A future
 
 ## Current State
 
-- Hosted service code lives here: shared protocol, the Cloudflare mail Worker, Vault Control, the vault-control Dockerfile, and Azure infra.
+- Hosted service code lives here: shared protocol, the Cloudflare mail Worker, Vault Control, Trip Control, and Cloudflare deployment configs. The Azure templates in `infra/azure` are retired.
 - The Ouroboros harness still owns local setup commands, the Mail sense, bounded mail tools, local development stores, and Ouro Mailbox.
 - Inbound mail for `ouro.bot` arrives through Cloudflare Email Routing (Cloudflare's MX records, SMTP, and TLS) and the `ouro-mail` Worker, which also serves mail control. The Worker is deployed by hand with `wrangler`.
-- Storage, the public registry, ACS outbound mail, and Vault Control stay on Azure. Azure runtime, infrastructure, and workflow changes on `main` deploy automatically after green CI through GitHub OIDC. The skip decision compares the commit-tagged vault-control image running in Azure with the CI-tested commit, so docs-only changes skip Azure rollout only when the whole range since the deployed image is documentation-only.
+- Storage and the public registry (R2), outbound mail (Cloudflare Email Sending), and Vault Control and Trip Control (Workers) run on Cloudflare too, and the Azure services are retired. The README's [Production State](../README.md#production-state) lists each piece.
 - Autonomous sending is not enabled.
 
 ## What CI Must Prove
@@ -17,11 +17,8 @@ This doc is the record of how the deploy story changed. Keep it honest. A future
 The `CI` workflow runs on PRs and pushes to `main`:
 
 - `npm ci`
-- `npm test`
-- `az bicep build --file infra/azure/main.bicep`
-- `az bicep build --file infra/azure/registry.bicep`
-- Docker build for `apps/vault-control`
-- `wrangler deploy --dry-run` for `apps/mail-worker`, and `apps/mail-worker/workerd-check/check.mts`, which proves mail sealed in workerd opens in Node
+- `npm test`, and `npm run test:coverage` at 100% coverage
+- `wrangler deploy --dry-run` for every Worker (`apps/mail-worker`, `apps/vault-control`, `apps/trip-control`), and `apps/mail-worker/workerd-check/check.mts`, which proves mail sealed in workerd opens in Node
 
 Those checks are intentionally boring: the hosted service should always be buildable before anyone thinks about Slugger live mail.
 

@@ -74,10 +74,9 @@ For control-plane changes:
 
 For infra changes:
 
-- Prove Bicep builds locally and in CI.
-- Prove the vault-control Docker image and the mail Worker bundle build in CI.
+- Prove every Worker bundle builds in CI (`wrangler deploy --dry-run`).
 - Prove the deploy workflow uses the intended commit SHA.
-- Prove rollback remains available: Container Apps revisions on Azure, `wrangler rollback` for the Worker.
+- Prove rollback remains available: `wrangler rollback` for each Worker.
 
 For docs changes:
 
