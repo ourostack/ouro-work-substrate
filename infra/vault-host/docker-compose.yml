@@ -1,24 +1,26 @@
-# Zero-floor Mac mini + Cloudflare Tunnel deployment for Vaultwarden (vault.ouro.bot).
-# Keeps Postgres and rsa_key.pem on local disk with no monthly cloud database bill.
-# Restore from ~/ouro-vault-backups/vault-pg-20261116-2014.dump (or a fresh pg_dump) before flipping DNS.
+# Vaultwarden for vault.ouro.bot on ouroboros-host, reached through Cloudflare Tunnel `ouro-vault`.
+# Runs in its own Colima VM (`ouro-vault`) so nothing else that uses Docker on the host can stop it.
+# Install and recovery: infra/vault-host/README.md.
+name: ouro-vault
 services:
   vault-db:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
+    container_name: ouro-vault-db
     restart: unless-stopped
     environment:
       POSTGRES_DB: vaultwarden
       POSTGRES_USER: vaultwarden
       POSTGRES_PASSWORD: ${VAULT_PG_PASSWORD:?set VAULT_PG_PASSWORD}
     volumes:
-      - vault_pg_data:/var/lib/postgresql/data
+      - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U vaultwarden -d vaultwarden"]
       interval: 10s
-      timeout: 5s
       retries: 5
 
   vaultwarden:
     image: vaultwarden/server:1.33.2-alpine
+    container_name: ouro-vaultwarden
     restart: unless-stopped
     depends_on:
       vault-db:
@@ -28,8 +30,13 @@ services:
       ROCKET_ADDRESS: 0.0.0.0
       ROCKET_PORT: 8080
       SIGNUPS_ALLOWED: "false"
+      SIGNUPS_VERIFY: "false"
       INVITATIONS_ALLOWED: "true"
-      DATABASE_URL: postgresql://vaultwarden:${VAULT_PG_PASSWORD:?set VAULT_PG_PASSWORD}@vault-db:5432/vaultwarden
+      SHOW_PASSWORD_HINT: "false"
+      IP_HEADER: X-Forwarded-For
+      LOGIN_RATELIMIT_MAX_BURST: "300"
+      LOGIN_RATELIMIT_SECONDS: "60"
+      DATABASE_URL: postgresql://vaultwarden:${VAULT_PG_PASSWORD}@vault-db:5432/vaultwarden
       ADMIN_TOKEN: ${VAULT_ADMIN_TOKEN:?set VAULT_ADMIN_TOKEN}
     volumes:
       - ./data:/data
@@ -38,6 +45,7 @@ services:
 
   cloudflared:
     image: cloudflare/cloudflared:latest
+    container_name: ouro-vault-tunnel
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     environment:
@@ -46,4 +54,4 @@ services:
       - vaultwarden
 
 volumes:
-  vault_pg_data:
+  pgdata:
