@@ -6,6 +6,7 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" DOCKER_CONTEXT=colima-ouro-
 DIR="$HOME/ouro-vault-stack/backups"
 OUT="$DIR/vault-pg-$(date -u +%Y%m%d-%H%M).dump"
 umask 077
+trap 'rm -f "$OUT.partial"' EXIT
 docker exec ouro-vault-db pg_dump -Fc --no-owner --no-acl -U vaultwarden vaultwarden > "$OUT.partial"
 test -s "$OUT.partial"
 mv "$OUT.partial" "$OUT"

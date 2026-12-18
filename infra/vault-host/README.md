@@ -7,7 +7,7 @@ What keeps it up:
 - **Its own VM.** Other jobs use other Colima profiles (`ouroprobe` is started and stopped by probe runs). Don't put anything else in `ouro-vault`, and don't move the vault into a shared VM.
 - **`bot.ouro.vault-vm`**, a launchd job that runs `colima start ouro-vault` at login and every 5 minutes. `colima start` does nothing when the VM is running. After a reboot or a stop, the VM and the containers (`restart: unless-stopped`) are back in about 4 minutes.
 - **`bot.ouro.vault-backup`**, which dumps Postgres nightly at 03:15 into `~/ouro-vault-stack/backups/`. It keeps a dump only if `pg_dump` wrote bytes, and it prunes dumps older than 14 days only after a good one.
-- **`tools/health-alert`**, which tells Slugger (`vault-down`, `vault-backup-stale`) within 10 minutes.
+- **`tools/health-alert`**, which tells Slugger within 10 minutes when the vault stops answering (`vault-down`), and when the newest dump is empty or more than 26 hours old (`vault-backup-stale`).
 
 ## Install or repair
 
@@ -23,7 +23,7 @@ curl -sI https://vault.ouro.bot | head -1           # HTTP/2 200
 
 - **530 with `error code: 1033`** means the tunnel has no connector. Run `colima list`: if `ouro-vault` is not Running, run `launchctl kickstart gui/$(id -u)/bot.ouro.vault-vm` and wait about 4 minutes. Its log is `~/ouro-vault-stack/backups/bot.ouro.vault-vm.log`. `cloudflared tunnel info ouro-vault` lists live connectors.
 - **502**: the tunnel is up but Vaultwarden isn't. Check `docker --context colima-ouro-vault ps` and `docker --context colima-ouro-vault logs ouro-vaultwarden`.
-- **Restore**: `docker --context colima-ouro-vault exec -i ouro-vault-db pg_restore --clean --no-owner --no-acl -U vaultwarden -d vaultwarden < <dump>`. Use the newest non-empty dump in `~/ouro-vault-backups/` or `~/ouro-vault-stack/backups/`.
+- **Restore**: `docker --context colima-ouro-vault exec -i ouro-vault-db pg_restore --clean --no-owner --no-acl -U vaultwarden -d vaultwarden < <dump>`. Use the newest non-empty dump in `~/ouro-vault-stack/backups/`.
 
 ## History
 

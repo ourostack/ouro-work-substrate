@@ -96,17 +96,21 @@ function callSlugger(tool: string, args: Record<string, string>): Promise<void> 
       buffer += chunk.toString()
       for (let i = buffer.indexOf("\n"); i >= 0; i = buffer.indexOf("\n")) {
         const line = buffer.slice(0, i); buffer = buffer.slice(i + 1)
-        const message = JSON.parse(line) as { id?: number; error?: { message: string } }
+        let message: { id?: number; error?: { message: string }; result?: { isError?: boolean; content?: { text?: string }[] } }
+        try { message = JSON.parse(line) } catch { continue }
         if (message.id === 1) {
           send({ jsonrpc: "2.0", method: "notifications/initialized" })
           send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: tool, arguments: args } })
         } else if (message.id === 2) {
           clearTimeout(timer); child.kill()
-          if (message.error) reject(new Error(`${tool} failed: ${message.error.message}`)); else resolve()
+          if (message.error) reject(new Error(`${tool} failed: ${message.error.message}`))
+          else if (message.result?.isError) reject(new Error(`${tool} failed: ${message.result.content?.[0]?.text ?? "tool error"}`))
+          else resolve()
         }
       }
     })
     child.on("error", reject)
+    child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`ouro mcp-serve exited (${code}) before ${tool} answered`)) })
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "health-alert", version: "1" } } })
   })
 }
@@ -115,17 +119,23 @@ async function check(): Promise<void> {
   const stateFile = join(HOME_DIR, "state.json")
   let state: Record<string, string | null> = {}
   try { state = JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, string | null> } catch { /* first run */ }
+  mkdirSync(HOME_DIR, { recursive: true })
   for (const { key, run, blocker } of CHECKS) {
-    let result: Result | undefined
-    try { result = await run() } catch (error) { console.error(`${new Date().toISOString()} ${key}: check could not run: ${(error as Error).message}`); continue }
+    // A check that can't run (gh signed out, backups folder gone) is itself a failure, so it alerts too.
+    const result = await run().catch((error: Error) => ({ ok: false, detail: `the ${key} check could not run: ${error.message}` }))
     const next = decide(result, state[key] ?? null)
-    if (next.action === "report") await callSlugger("report_blocker", { blocker: `${blocker(result!.detail)}\nThis alert sends once per failing streak and resets when the check passes.` })
-    if (next.action === "clear") await callSlugger("send_message", { message: `Cleared (${key}): ${result!.detail}.` })
+    try {
+      if (next.action === "report") await callSlugger("report_blocker", { blocker: `${blocker(result!.detail)}\nThis alert sends once per failing streak and resets when the check passes.` })
+      if (next.action === "clear") await callSlugger("send_message", { message: `Cleared (${key}): ${result!.detail}.` })
+    } catch (error) {
+      // Keep the old state so the next run tries again, and go on to the other checks.
+      console.error(`${new Date().toISOString()} ${key}: telling Slugger failed: ${(error as Error).message}`)
+      continue
+    }
     state[key] = next.reported
+    writeFileSync(stateFile, JSON.stringify(state))
     console.log(`${new Date().toISOString()} ${key} ${result ? (result.ok ? "ok" : "failing") : "no result"}: ${next.action}`)
   }
-  mkdirSync(HOME_DIR, { recursive: true })
-  writeFileSync(stateFile, JSON.stringify(state))
 }
 
 function unload(label: string): void {
