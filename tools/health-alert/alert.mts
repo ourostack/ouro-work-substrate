@@ -1,7 +1,7 @@
 // Tells Slugger when something this repo runs is down, so an outage doesn't sit unseen until an agent trips on it.
 // GitHub can't reach this host, so a launchd job on ouroboros-host runs every check every 10 minutes and, on the first
-// failure of a streak, calls Slugger's report_blocker over `ouro mcp-serve`. Each check reports once per streak (its key
-// is the dedupe key) and tells Slugger when it passes again. Checks:
+// failure of a streak, sends Slugger a message starting "Blocked:" with send_message over `ouro-v2 mcp-serve` (he runs on
+// the v2 daemon). Each check reports once per streak (its key is the dedupe key) and tells Slugger when it passes again. Checks:
 //   mx1-probe-failing   the newest mx-probe workflow run failed: ouro.bot inbound mail is probably down
 //   vault-down          https://vault.ouro.bot/alive does not answer 200 (infra/vault-host)
 //   vault-backup-stale  the newest nightly vault dump is missing, empty or older than 26 hours
@@ -44,8 +44,8 @@ export const CHECKS: Check[] = [
       return run && { ok: run.conclusion === "success", detail: `the mx-probe run at ${run.createdAt} (${run.url})` }
     },
     blocker: (detail) => [
-      "Urgency: now. dedupe key: mx1-probe-failing.",
       `${detail} failed: ouro.bot's MX records are no longer Cloudflare's, or a probe message to ouro.bot never landed. Inbound mail is probably down; the run's failed job says which.`,
+      "Urgency: now. dedupe key: mx1-probe-failing.",
       "First check: is Email Routing still on for ouro.bot, with its catch-all rule sending to the ouro-mail Worker? (Cloudflare dashboard, ouro.bot, Email, Email Routing)",
       "Then `dig MX ouro.bot +short`, https://mail.ouro.bot/health and `npx wrangler@4.170.0 tail ouro-mail`. Runbook: docs/mail-recovery-runbook.md in ourostack/ouro-work-substrate.",
     ].join("\n"),
@@ -62,8 +62,8 @@ export const CHECKS: Check[] = [
       return { ok: false, detail: `https://vault.ouro.bot/alive answered ${status} three times, 20 s apart` }
     },
     blocker: (detail) => [
-      "Urgency: now. dedupe key: vault-down.",
       `${detail}. Agents can't read their vaults, so their credentials and runtime config are out of reach. 530 with error 1033 means the Cloudflare Tunnel has no connector: the vault's VM or its containers on ouroboros-host are down.`,
+      "Urgency: now. dedupe key: vault-down.",
       vaultFirstChecks,
     ].join("\n"),
   },
@@ -77,17 +77,22 @@ export const CHECKS: Check[] = [
       return { ok: newest.size > 0 && hours < 26, detail: `the newest vault dump, ${newest.name}, is ${newest.size} bytes and ${hours.toFixed(1)} hours old` }
     },
     blocker: (detail) => [
-      "Urgency: today. dedupe key: vault-backup-stale.",
       `${detail}; the nightly 03:15 job should leave a non-empty dump under 26 hours old. Old dumps are pruned after 14 days, so a long gap loses the last good restore point.`,
+      "Urgency: today. dedupe key: vault-backup-stale.",
       `First check: the log of bot.ouro.vault-backup at ${join(VAULT_BACKUPS, "bot.ouro.vault-backup.log")}. ${vaultFirstChecks}`,
     ].join("\n"),
   },
 ]
 
-/** One MCP tool call over `ouro mcp-serve`'s stdio: initialize, then tools/call, then exit. */
+/** The message a failing check sends: what broke, its urgency and dedupe key, what to check first. */
+export function alertMessage(check: Check, detail: string): string {
+  return `Blocked: ${check.blocker(detail)}\nAsk: find the cause and fix it, or say what is needed and from whom. This alert sends once per failing streak and resets when the check passes.`
+}
+
+/** One MCP tool call over `ouro-v2 mcp-serve`'s stdio: initialize, then tools/call, then exit. */
 function callSlugger(tool: string, args: Record<string, string>): Promise<void> {
   const friend = process.env.OURO_FRIEND_ID
-  const child = spawn("ouro", ["mcp-serve", "--agent", "slugger", ...(friend ? ["--friend", friend] : [])], { stdio: ["pipe", "pipe", "inherit"] })
+  const child = spawn("ouro-v2", ["mcp-serve", "--agent", "slugger", ...(friend ? ["--friend", friend] : [])], { stdio: ["pipe", "pipe", "inherit"] })
   const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`)
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { child.kill(); reject(new Error(`${tool} got no answer in 10 minutes`)) }, 600_000)
@@ -110,7 +115,7 @@ function callSlugger(tool: string, args: Record<string, string>): Promise<void> 
       }
     })
     child.on("error", reject)
-    child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`ouro mcp-serve exited (${code}) before ${tool} answered`)) })
+    child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`ouro-v2 mcp-serve exited (${code}) before ${tool} answered`)) })
     send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "health-alert", version: "1" } } })
   })
 }
@@ -120,12 +125,13 @@ async function check(): Promise<void> {
   let state: Record<string, string | null> = {}
   try { state = JSON.parse(readFileSync(stateFile, "utf8")) as Record<string, string | null> } catch { /* first run */ }
   mkdirSync(HOME_DIR, { recursive: true })
-  for (const { key, run, blocker } of CHECKS) {
+  for (const item of CHECKS) {
+    const { key, run } = item
     // A check that can't run (gh signed out, backups folder gone) is itself a failure, so it alerts too.
     const result = await run().catch((error: Error) => ({ ok: false, detail: `the ${key} check could not run: ${error.message}` }))
     const next = decide(result, state[key] ?? null)
     try {
-      if (next.action === "report") await callSlugger("report_blocker", { blocker: `${blocker(result!.detail)}\nThis alert sends once per failing streak and resets when the check passes.` })
+      if (next.action === "report") await callSlugger("send_message", { message: alertMessage(item, result!.detail) })
       if (next.action === "clear") await callSlugger("send_message", { message: `Cleared (${key}): ${result!.detail}.` })
     } catch (error) {
       // Keep the old state so the next run tries again, and go on to the other checks.
@@ -150,7 +156,7 @@ function install(): void {
   mkdirSync(HOME_DIR, { recursive: true })
   const script = join(HOME_DIR, "alert.mts")
   copyFileSync(fileURLToPath(import.meta.url), script)
-  const path = ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".ouro-cli", "bin"), "/usr/bin", "/bin"].join(":")
+  const path = ["/opt/homebrew/bin", "/usr/local/bin", join(homedir(), ".local", "bin"), join(homedir(), ".ouro-cli", "bin"), "/usr/bin", "/bin"].join(":")
   const friend = process.env.OURO_FRIEND_ID ? `<key>OURO_FRIEND_ID</key><string>${process.env.OURO_FRIEND_ID}</string>` : ""
   writeFileSync(PLIST, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

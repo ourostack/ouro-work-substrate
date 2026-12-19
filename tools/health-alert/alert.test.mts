@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { CHECKS, decide } from "./alert.mts"
+import { CHECKS, alertMessage, decide } from "./alert.mts"
 
 const failed = { ok: false, detail: "run 1 failed" }
 const passed = { ok: true, detail: "run 2 passed" }
@@ -20,12 +20,13 @@ test("no result changes nothing", () => {
   assert.deepEqual(decide(undefined, failed.detail), { action: "none", reported: failed.detail })
 })
 
-test("each blocker says how urgent it is, carries its dedupe key and names the first check", () => {
+test("each alert starts with Blocked:, says how urgent it is, carries its dedupe key, the ask and the first check", () => {
   const firstCheck: Record<string, string> = { "mx1-probe-failing": "Email Routing", "vault-down": "colima list", "vault-backup-stale": "bot.ouro.vault-backup" }
   assert.deepEqual(CHECKS.map((c) => c.key).sort(), Object.keys(firstCheck).sort())
   for (const check of CHECKS) {
-    const text = check.blocker("the detail")
-    assert.match(text, /^Urgency: (now|today)\./)
-    assert.ok(text.includes(check.key) && text.includes("the detail") && text.includes(firstCheck[check.key]), check.key)
+    const text = alertMessage(check, "the detail")
+    assert.match(text, /^Blocked: the detail/)
+    assert.ok(text.includes(`\nUrgency: ${check.key === "vault-backup-stale" ? "today" : "now"}. dedupe key: ${check.key}.`), check.key)
+    assert.ok(text.includes("\nAsk: ") && text.includes(firstCheck[check.key]) && text.includes("once per failing streak"), check.key)
   }
 })
