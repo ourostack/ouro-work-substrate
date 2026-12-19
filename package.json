@@ -19,7 +19,7 @@
     "clean": "rm -rf packages/*/dist apps/*/dist coverage"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
