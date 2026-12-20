@@ -1,7 +1,7 @@
 name: MX probe
 # Fails when ouro.bot stops taking inbound mail. On 2026-12-02 the old Azure MX was switched off by hand
 # and nothing noticed for 3.5 days; senders bounced mail instead. A failed run here is the alarm, and
-# tools/health-alert tells Slugger. Recovery: docs/mail-recovery-runbook.md.
+# `ouro-v2 doctor --all` (its mail-mx infra line) tells Slugger. Recovery: docs/mail-recovery-runbook.md.
 #
 # mx: every MX record for ouro.bot is Cloudflare Email Routing's.
 # round-trip: a real message sent through Cloudflare Email Sending (https://mail.ouro.bot/v1/outbound/send) to
