@@ -7,7 +7,7 @@ What keeps it up:
 - **Its own VM.** Other jobs use other Colima profiles (`ouroprobe` is started and stopped by probe runs). Don't put anything else in `ouro-vault`, and don't move the vault into a shared VM.
 - **`bot.ouro.vault-vm`**, a launchd job that runs `colima start ouro-vault` at login and every 5 minutes. `colima start` does nothing when the VM is running. After a reboot or a stop, the VM and the containers (`restart: unless-stopped`) are back in about 4 minutes.
 - **`bot.ouro.vault-backup`**, which dumps Postgres nightly at 03:15 into `~/ouro-vault-stack/backups/`. It keeps a dump only if `pg_dump` wrote bytes, and it prunes dumps older than 14 days only after a good one.
-- **`tools/health-alert`**, which tells Slugger within 10 minutes when the vault stops answering (`vault-down`), and when the newest dump is empty or more than 26 hours old (`vault-backup-stale`).
+- **`ouro-v2 doctor --all`'s infra lines** (`vault` and `vault-backup`), which a launchd job on ouroboros-host (`bot.ouro.doctor`) runs every 15 minutes and tells Slugger about once when either turns red: the vault stops answering `https://vault.ouro.bot/alive`, or the newest dump is empty or more than 26 hours old. The entries live under `infra` in `~/.ouro-cli/fleet.json`.
 
 ## Install or repair
 
