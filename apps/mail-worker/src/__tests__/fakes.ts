@@ -25,8 +25,8 @@ export class MemoryBlobs implements BlobContainer {
     this.blobs.set(name, { body, etag: `"${this.version}"` })
   }
 
-  async list(prefix: string) {
-    return this.names(prefix)
+  async list(prefix: string, limit = Infinity) {
+    return this.names(prefix).slice(0, limit)
   }
 
   json<T>(name: string): T {

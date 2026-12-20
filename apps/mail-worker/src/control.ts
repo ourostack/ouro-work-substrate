@@ -4,9 +4,10 @@ import {
   normalizeMailAddress,
   rotatePublicMailboxRegistryKeys,
   type MailroomPublicEnsureResult,
+  type StoredMailMessage,
 } from "@ouro.bot/work-protocol"
 import type { AcsSenderUsernames } from "./acs"
-import { PreconditionFailedError, type BlobContainer } from "./azure"
+import { PreconditionFailedError, readJsonBlob, type BlobContainer } from "./azure"
 import { validateOutboundMessage, type OutboundMailMessage, type OutboundMailSender } from "./cloudflare-email"
 import { logEvent } from "./log"
 import { handleOutboundEvents, OUTBOUND_EVENTS_PATH } from "./outbound"
@@ -155,6 +156,30 @@ function decodeBlobKey(pathname: string): string {
   return key
 }
 
+// The mail sense's read door (`sense-mail` polls it): the agent's newest native-mailbox messages, newest first, still
+// sealed to the mailbox key. The message index sorts newest first, so one short list finds them among delegated mail.
+const MAIL_READ_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/messages$/
+const MAIL_READ_INDEX_SCAN = 200
+const MAIL_READ_LIMIT = 25
+
+async function newestNativeMail(blobs: BlobContainer, agentId: string) {
+  const ids = (await blobs.list(`message-index/${agentId}/`, MAIL_READ_INDEX_SCAN))
+    .map((name) => name.split("__"))
+    .filter((parts) => parts[1] === "native")
+    .map((parts) => parts[4]!.replace(/\.json$/, ""))
+    .slice(0, MAIL_READ_LIMIT)
+  const records = await Promise.all(ids.map((id) => readJsonBlob<StoredMailMessage>(blobs, `messages/${id}.json`)))
+  return records.flatMap((record) => record ? [{
+    messageId: record.value.id,
+    sender: record.value.envelope.mailFrom,
+    recipient: record.value.recipient,
+    receivedAtMs: Date.parse(record.value.receivedAt),
+    rawSize: record.value.rawSize,
+    authentication: record.value.authentication ?? null,
+    encrypted: record.value.privateEnvelope,
+  }] : [])
+}
+
 function isAuthorized(request: Request, adminToken: string): boolean {
   const token = request.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1] ?? ""
   return Boolean(adminToken) && sameToken(token, adminToken)
@@ -185,11 +210,16 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     const isOutboundSend = request.method === "POST" && pathname === "/v1/outbound/send"
     const isBlobList = request.method === "GET" && pathname === "/v1/blobs"
     const isBlobObject = (request.method === "GET" || request.method === "PUT") && pathname.startsWith("/v1/blobs/")
+    const mailReadAgent = request.method === "GET" ? pathname.match(MAIL_READ_PATH)?.[1] : undefined
 
-    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject) {
+    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject && !mailReadAgent) {
       return json(404, { ok: false, error: "not found" })
     }
     if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
+
+    if (mailReadAgent) {
+      return json(200, { ok: true, messages: await newestNativeMail(options.blobs, mailReadAgent) })
+    }
 
     if (isBlobList) {
       const prefix = url.searchParams.get("prefix") ?? ""
