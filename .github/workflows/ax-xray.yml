@@ -56,7 +56,7 @@ jobs:
             --home "$RUNNER_TEMP/xray-home" \
             --env "MAIL_CONTROL_URL=$MAIL_CONTROL_URL" \
             --guard "node tools/mail-control-ax/assert-mock.mts" \
-            --state "node tools/mail-control-ax/mail-control.mts health --json" \
+            --state "health --json" \
             --commit "$GITHUB_SHA" --json --md xray/xray.md > xray/report.json
           cp inventory.json xray/inventory.json
 
