@@ -16,16 +16,18 @@ class MemoryR2Bucket implements R2BucketLike {
     const bytes = new TextEncoder().encode(entry.value)
     return {
       arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-      ...(this.omitEtag ? {} : this.usePlainEtag ? { etag: entry.etag } : { httpEtag: entry.etag }),
+      ...(this.omitEtag ? {} : this.usePlainEtag ? { etag: entry.etag } : { httpEtag: `"${entry.etag}"` }),
     }
   }
 
   async put(key: string, value: string, options?: R2PutOptionsLike) {
     const existing = this.items.get(key)
+    // Like R2: conditions take the bare ETag and refuse a quoted one.
+    if (options?.onlyIf?.etagMatches?.startsWith('"')) throw new Error("Conditional ETag should not be wrapped in quotes")
     if (options?.onlyIf?.etagMatches && existing?.etag !== options.onlyIf.etagMatches) return null
     if (options?.onlyIf?.etagDoesNotMatch === "*" && existing) return null
     this.version += 1
-    const etag = `"v${this.version}"`
+    const etag = `v${this.version}`
     this.items.set(key, { value, etag })
     return { key, etag }
   }
@@ -62,7 +64,7 @@ describe("r2BlobContainer", () => {
     await expect(blobs.put("a/1.json", '{"n":3}', { ifMatch: first!.etag! })).rejects.toBeInstanceOf(PreconditionFailedError)
 
     bucket.usePlainEtag = true
-    expect((await blobs.get("a/1.json"))?.etag).toBe('"v2"')
+    expect((await blobs.get("a/1.json"))?.etag).toBe("v2")
     bucket.omitEtag = true
     expect((await blobs.get("a/1.json"))?.etag).toBeNull()
 
