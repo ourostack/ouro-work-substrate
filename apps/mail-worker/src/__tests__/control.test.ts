@@ -122,6 +122,34 @@ describe("handleControlRequest", () => {
     expect((await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })).body.error).toBe("plain")
   })
 
+  it("serves the mail sense its newest native mail, newest first, still sealed", async () => {
+    const { call, blobs } = setup()
+    const sealed = { algorithm: "RSA-OAEP-SHA256+A256GCM", keyId: "k1", wrappedKey: "w", iv: "i", authTag: "t", ciphertext: "c" }
+    const store = async (sortKey: string, kind: string, id: string, extra: Record<string, unknown> = {}) => {
+      await blobs.put(`message-index/ada/${sortKey}__${kind}__imbox__~__${id}.json`, "{}")
+      await blobs.put(`messages/${id}.json`, JSON.stringify({
+        id, recipient: "ada@ouro.example.test", envelope: { mailFrom: "ari@example.test", rcptTo: [] },
+        rawSize: 42, privateEnvelope: sealed, receivedAt: "2026-12-20T14:00:00.000Z", ...extra,
+      }))
+    }
+    await store("8000000000002", "native", "mail_old")
+    await store("8000000000001", "delegated", "mail_hey")
+    await store("8000000000000", "native", "mail_new", { authentication: { spf: "pass", dkim: "pass", dmarc: "pass", arc: "none" } })
+    await blobs.put("message-index/ada/8000000000003__native__imbox__~__mail_gone.json", "{}")
+
+    const read = await call("GET", "/v1/mail/ada/messages")
+    expect(read.status).toBe(200)
+    expect(read.body.messages.map((m: { messageId: string }) => m.messageId)).toEqual(["mail_new", "mail_old"])
+    expect(read.body.messages[0]).toEqual({
+      messageId: "mail_new", sender: "ari@example.test", recipient: "ada@ouro.example.test",
+      receivedAtMs: Date.parse("2026-12-20T14:00:00.000Z"), rawSize: 42,
+      authentication: { spf: "pass", dkim: "pass", dmarc: "pass", arc: "none" }, encrypted: sealed,
+    })
+    expect(read.body.messages[1].authentication).toBeNull()
+    expect((await call("GET", "/v1/mail/ada/messages", undefined, "wrong")).status).toBe(401)
+    expect((await call("GET", "/v1/mail/../messages")).status).toBe(404)
+  })
+
   it("answers 404 for anything else", async () => {
     const { call } = setup()
     expect((await call("GET", "/v1/mailboxes/ensure")).status).toBe(404)

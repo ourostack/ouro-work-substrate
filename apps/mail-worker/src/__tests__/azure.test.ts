@@ -100,6 +100,13 @@ describe("azureBlobContainer", () => {
     ])
   })
 
+  it("stops listing once it has the names it was asked for", async () => {
+    const fetch = vi.fn(async () => new Response("<Blobs><Name>p/1</Name><Name>p/2</Name><NextMarker>m2</NextMarker></Blobs>"))
+    const blobs = azureBlobContainer({ accountUrl: "https://a", container: "c", tokens, fetch: fetch as unknown as typeof globalThis.fetch })
+    expect(await blobs.list("p/", 1)).toEqual(["p/1"])
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it("fails a list on a bad status", async () => {
     const blobs = azureBlobContainer({ accountUrl: "https://a", container: "c", tokens, fetch: async () => new Response(null, { status: 403 }) })
     await expect(blobs.list("p/")).rejects.toThrow("Blob list p/ failed: HTTP 403")

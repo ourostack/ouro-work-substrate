@@ -50,15 +50,15 @@ export function r2BlobContainer(bucket: R2BucketLike): BlobContainer {
         throw new PreconditionFailedError(`R2 object ${name} changed underneath this write`)
       }
     },
-    async list(prefix: string): Promise<string[]> {
+    async list(prefix: string, limit = Infinity): Promise<string[]> {
       const names: string[] = []
       let cursor: string | undefined
       do {
         const page = await bucket.list({ prefix, ...(cursor ? { cursor } : {}) })
         for (const entry of page.objects) names.push(entry.key)
         cursor = page.truncated ? page.cursor : undefined
-      } while (cursor)
-      return names
+      } while (cursor && names.length < limit)
+      return names.slice(0, limit)
     },
   }
 }
@@ -79,9 +79,9 @@ export function dualReadBlobContainer(input: { primary: BlobContainer; fallback:
     async put(name, body, conditions) {
       await input.primary.put(name, body, conditions)
     },
-    async list(prefix: string): Promise<string[]> {
-      const [primaryNames, fallbackNames] = await Promise.all([input.primary.list(prefix), input.fallback.list(prefix)])
-      return [...new Set([...primaryNames, ...fallbackNames])].sort()
+    async list(prefix: string, limit = Infinity): Promise<string[]> {
+      const [primaryNames, fallbackNames] = await Promise.all([input.primary.list(prefix, limit), input.fallback.list(prefix, limit)])
+      return [...new Set([...primaryNames, ...fallbackNames])].sort().slice(0, limit)
     },
   }
 }

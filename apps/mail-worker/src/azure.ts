@@ -52,7 +52,8 @@ export interface BlobObject {
 export interface BlobContainer {
   get(name: string): Promise<BlobObject | null>
   put(name: string, body: string, conditions?: { ifMatch?: string; ifNoneMatch?: string }): Promise<void>
-  list(prefix: string): Promise<string[]>
+  /** Names under `prefix` in key order; with `limit`, only the first `limit` (pages stop early). */
+  list(prefix: string, limit?: number): Promise<string[]>
 }
 
 function unescapeXml(value: string): string {
@@ -91,7 +92,7 @@ export function azureBlobContainer(input: { accountUrl: string; container: strin
       if (response.status === 412 || response.status === 409) throw new PreconditionFailedError(`Blob ${name} changed underneath this write`)
       if (!response.ok) throw new Error(`Blob write ${name} failed: HTTP ${response.status}`)
     },
-    async list(prefix) {
+    async list(prefix, limit = Infinity) {
       const names: string[] = []
       let marker = ""
       do {
@@ -101,8 +102,8 @@ export function azureBlobContainer(input: { accountUrl: string; container: strin
         const xml = await response.text()
         for (const match of xml.matchAll(/<Name>([^<]*)<\/Name>/g)) names.push(unescapeXml(match[1]!))
         marker = xml.match(/<NextMarker>([^<]*)<\/NextMarker>/)?.[1] ?? ""
-      } while (marker)
-      return names
+      } while (marker && names.length < limit)
+      return names.slice(0, limit)
     },
   }
 }

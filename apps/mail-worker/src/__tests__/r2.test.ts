@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import { PreconditionFailedError } from "../azure"
 import { dualReadBlobContainer, r2BlobContainer, type R2BucketLike, type R2PutOptionsLike } from "../r2"
 import { MemoryBlobs } from "./fakes"
@@ -70,6 +70,9 @@ describe("r2BlobContainer", () => {
     await blobs.put("a/3.json", "{}")
     await blobs.put("b/1.json", "{}")
     expect(await blobs.list("a/")).toEqual(["a/1.json", "a/2.json", "a/3.json"])
+    const listCalls = vi.spyOn(bucket, "list")
+    expect(await blobs.list("a/", 1)).toEqual(["a/1.json"])
+    expect(listCalls).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -98,5 +101,6 @@ describe("dualReadBlobContainer", () => {
     expect(await fallback.get("written.json")).toBeNull()
 
     expect(await dual.list("")).toEqual(["legacy.json", "new.json", "shared.json", "written.json"])
+    expect(await dual.list("", 2)).toEqual(["legacy.json", "new.json"])
   })
 })
