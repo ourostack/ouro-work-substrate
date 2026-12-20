@@ -37,8 +37,9 @@ export function r2BlobContainer(bucket: R2BucketLike): BlobContainer {
       }
     },
     async put(name: string, body: string, conditions = {}): Promise<void> {
+      // get() hands out the quoted HTTP ETag; R2's conditions take it bare.
       const onlyIf = conditions.ifMatch
-        ? { etagMatches: conditions.ifMatch }
+        ? { etagMatches: conditions.ifMatch.replace(/^"(.*)"$/, "$1") }
         : conditions.ifNoneMatch
           ? { etagDoesNotMatch: conditions.ifNoneMatch }
           : undefined
