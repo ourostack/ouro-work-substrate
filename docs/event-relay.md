@@ -1,0 +1,51 @@
+# Event Relay
+
+`ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and holds them until each agent's daemon pulls them. A Mac sleeps and a daemon restarts, so nothing is lost while it is away: an event stays until the daemon acknowledges it, up to 14 days or 10,000 events per agent, oldest dropped first.
+
+Each agent has one SQLite-backed Durable Object (`AgentEvents`). It holds the agent's webhook secrets, the SHA-256 of its pull token, and its queued events. Agent names match `^[a-z0-9][a-z0-9-]{0,62}$`.
+
+Base URL: `https://events.ouro.bot` (also `https://ouro-event-relay.<account>.workers.dev`).
+
+## Contract (v1)
+
+### Register or update an agent
+
+`PUT /v1/agents/:agent` with `Authorization: Bearer <EVENTS_ADMIN_TOKEN>` and
+
+```json
+{ "pull_token_sha256": "<hex>", "secrets": { "github": "<str>", "appstore": "<str>" } }
+```
+
+A new agent needs `pull_token_sha256`. Leaving out a secret, or the hash, leaves it unchanged. The answer:
+
+```json
+{ "agent": "slugger", "created": true, "configured": ["github"],
+  "hooks": { "github": "https://events.ouro.bot/v1/hooks/slugger/github", "appstore": "https://events.ouro.bot/v1/hooks/slugger/appstore" } }
+```
+
+A missing or wrong admin token is 401. If the Worker has no `EVENTS_ADMIN_TOKEN`, it is 503.
+
+### Webhooks
+
+- `POST /v1/hooks/:agent/github`: `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>` ([GitHub](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)). The type is `X-GitHub-Event`; the id, used to drop redeliveries, is `X-GitHub-Delivery`. Set the webhook's content type to `application/json`.
+- `POST /v1/hooks/:agent/appstore`: `x-apple-signature: hmacsha256=<hex HMAC-SHA256 of the raw body>`, keyed with the `secret` given when the webhook was created ([Apple](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications)). The type is the payload's `data.type`; the id is `data.id` when present.
+
+A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?app=Anyhoo`, because an App Store Connect payload doesn't name its app. The first 8 are stored on the event as `query`, keys and values cut to 64 characters; the signature still covers only the body.
+
+An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id seen in the last 14 days is a duplicate: 202, not stored again.
+
+### Pull
+
+`GET /v1/events/:agent?after=<seq>&wait=<0..50>` with `Authorization: Bearer <pull token>`. It deletes events with `seq <= after` (the acknowledgement), then answers
+
+```json
+{ "events": [{ "seq": 1, "id": "…", "source": "github", "type": "ping", "received_at_ms": 0, "query": {}, "payload": {} }], "cursor": 1 }
+```
+
+`cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows. A wrong token is 401.
+
+### Health
+
+`GET /health` is 200.
+
+The relay logs agent names, sources, types, ids, sequence numbers and counts. It never logs payloads, secrets or tokens.

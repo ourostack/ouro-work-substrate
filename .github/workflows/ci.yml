@@ -50,6 +50,7 @@ jobs:
       - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker-cf" --config apps/mail-worker/wrangler.cloudflare.jsonc
       - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/vault-control" --config apps/vault-control/wrangler.jsonc
       - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/trip-control" --config apps/trip-control/wrangler.jsonc
+      - run: npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/event-relay" --config apps/event-relay/wrangler.jsonc
       - run: node apps/mail-worker/workerd-check/check.mts
 
   publish-work-protocol:

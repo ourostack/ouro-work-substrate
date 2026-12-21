@@ -25,6 +25,7 @@ This repo owns the hosted pieces of the work substrate:
 - `apps/mail-worker`: the Cloudflare Worker `ouro-mail` on `mail.ouro.bot`. Its `email` handler takes each message Cloudflare Email Routing receives for `*@ouro.bot` and stores it encrypted in Cloudflare R2 (`ouro-mailroom`); its `fetch` handler serves mail control (native agent mailboxes, delegated source grants, R2 blob API, and Cloudflare Email Sending outbound delivery) and returns newly generated private keys exactly once.
 - `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated Vaultwarden account creation.
 - `apps/trip-control`: Cloudflare Worker `ouro-trip-control` backed by R2 bucket `ouro-trips`.
+- `apps/event-relay`: Cloudflare Worker `ouro-event-relay` on `events.ouro.bot`. It takes GitHub and App Store Connect webhooks for agents and holds them in a Durable Object per agent until the agent's daemon pulls them ([contract](docs/event-relay.md)).
 - `infra/vault-host`: Vaultwarden for `vault.ouro.bot` on ouroboros-host (Colima VM + Cloudflare Tunnel), with its runbook.
 
 The local Ouroboros harness still owns the agent runtime, CLI, local senses, bounded read tools, setup guidance, and Ouro Mailbox UI. Hosted code belongs here; agent habitation code belongs there.

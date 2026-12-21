@@ -9,6 +9,7 @@ on:
       - "apps/mail-worker/**"
       - "apps/vault-control/**"
       - "apps/trip-control/**"
+      - "apps/event-relay/**"
       - ".github/workflows/deploy-cloudflare.yml"
 
 concurrency:
@@ -48,6 +49,7 @@ jobs:
           npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/mail-worker" --config apps/mail-worker/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/vault-control" --config apps/vault-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/trip-control" --config apps/trip-control/wrangler.jsonc
+          npx --yes wrangler@4.170.0 deploy --dry-run --outdir "$RUNNER_TEMP/event-relay" --config apps/event-relay/wrangler.jsonc
       - name: Deploy Cloudflare Workers
         if: steps.cf.outputs.live == 'true'
         env:
@@ -56,3 +58,15 @@ jobs:
           npx --yes wrangler@4.170.0 deploy --config apps/mail-worker/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/vault-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/trip-control/wrangler.jsonc
+          npx --yes wrangler@4.170.0 deploy --config apps/event-relay/wrangler.jsonc
+      - name: Set the event relay's admin token
+        if: steps.cf.outputs.live == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          EVENTS_ADMIN_TOKEN: ${{ secrets.EVENTS_ADMIN_TOKEN }}
+        run: |
+          if [ -z "$EVENTS_ADMIN_TOKEN" ]; then
+            echo "::notice::EVENTS_ADMIN_TOKEN is not configured; the event relay answers 503 to agent registration until it is."
+            exit 0
+          fi
+          printf '%s' "$EVENTS_ADMIN_TOKEN" | npx --yes wrangler@4.170.0 secret put EVENTS_ADMIN_TOKEN --config apps/event-relay/wrangler.jsonc
