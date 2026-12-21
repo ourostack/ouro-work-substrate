@@ -1,0 +1,262 @@
+// One agent's event log, kept in its Durable Object's SQLite storage. Webhooks append; the agent's daemon pulls,
+// and each pull acknowledges (deletes) everything up to the cursor it sends.
+import { createHash, createHmac, timingSafeEqual } from "node:crypto"
+
+/** The part of Cloudflare's `SqlStorage` this log uses. */
+export interface SqlLike {
+  exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] }
+}
+
+export type EventSource = "github" | "appstore"
+export const EVENT_SOURCES: readonly EventSource[] = ["github", "appstore"]
+
+export interface RelayedEvent {
+  seq: number
+  id: string
+  source: EventSource
+  type: string
+  received_at_ms: number
+  /** The hook URL's query parameters, such as `{"app": "Anyhoo"}`, so one source can feed several hooks. */
+  query: Record<string, string>
+  payload: unknown
+}
+
+export interface EventLogLimits {
+  /** Most events kept per agent; the oldest go first. */
+  maxEvents: number
+  /** Oldest event kept, in milliseconds. Delivery ids are remembered this long for dedupe. */
+  maxAgeMs: number
+  /** Payload bytes one pull returns before it stops (it always returns at least one event). */
+  maxPullBytes: number
+}
+
+export const DEFAULT_LIMITS: EventLogLimits = {
+  maxEvents: 10_000,
+  maxAgeMs: 14 * 24 * 60 * 60 * 1000,
+  maxPullBytes: 8 * 1024 * 1024,
+}
+
+export class RelayError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+export interface Registration {
+  pullTokenSha256?: string
+  secrets: Partial<Record<EventSource, string>>
+}
+
+export interface IncomingHook {
+  source: EventSource
+  body: Uint8Array
+  headers: Headers
+  query?: Record<string, string>
+}
+
+export interface AcceptedHook {
+  seq: number
+  id: string
+  type: string
+  duplicate: boolean
+}
+
+function sha256(value: string | Uint8Array): Buffer {
+  return createHash("sha256").update(value).digest()
+}
+
+/** Compares two strings in constant time (over their SHA-256, so lengths may differ). */
+export function sameSecret(given: string, expected: string): boolean {
+  return timingSafeEqual(sha256(given), sha256(expected))
+}
+
+function hmacHex(secret: string, body: Uint8Array): string {
+  return createHmac("sha256", secret).update(body).digest("hex")
+}
+
+/** The signature header each source sends, and the prefix before its hex HMAC-SHA256 of the raw body. */
+const SIGNATURES: Record<EventSource, { header: string; prefix: string }> = {
+  // https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
+  github: { header: "x-hub-signature-256", prefix: "sha256=" },
+  // https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications
+  appstore: { header: "x-apple-signature", prefix: "hmacsha256=" },
+}
+
+export function signatureMatches(source: EventSource, secret: string, body: Uint8Array, headers: Headers): boolean {
+  const { header, prefix } = SIGNATURES[source]
+  const given = headers.get(header)?.trim() ?? ""
+  if (!given.toLowerCase().startsWith(prefix)) return false
+  return sameSecret(given.slice(prefix.length).toLowerCase(), hmacHex(secret, body))
+}
+
+function parseJson(body: Uint8Array): unknown {
+  try {
+    return JSON.parse(new TextDecoder().decode(body))
+  } catch {
+    throw new RelayError(400, "the webhook body must be JSON (set the webhook's content type to application/json)")
+  }
+}
+
+function field(value: unknown, key: string): unknown {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined
+}
+
+function nonEmpty(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 200 ? value : undefined
+}
+
+/** The event's type and delivery id (undefined when the source gives none, so it is not deduped). */
+function describe(source: EventSource, headers: Headers, payload: unknown): { type: string; id: string | undefined } {
+  if (source === "github") {
+    return {
+      type: nonEmpty(headers.get("x-github-event")) ?? "unknown",
+      id: nonEmpty(headers.get("x-github-delivery")),
+    }
+  }
+  const data = field(payload, "data")
+  return { type: nonEmpty(field(data, "type")) ?? "unknown", id: nonEmpty(field(data, "id")) }
+}
+
+export class EventLog {
+  private readonly waiters = new Set<() => void>()
+
+  constructor(
+    private readonly sql: SqlLike,
+    private readonly now: () => number = Date.now,
+    private readonly limits: EventLogLimits = DEFAULT_LIMITS,
+  ) {
+    sql.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, id TEXT NOT NULL, source TEXT NOT NULL, type TEXT NOT NULL, received_at_ms INTEGER NOT NULL, query TEXT NOT NULL, payload TEXT NOT NULL)",
+    )
+    sql.exec(
+      "CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, id TEXT NOT NULL, received_at_ms INTEGER NOT NULL, PRIMARY KEY (source, id))",
+    )
+  }
+
+  private meta(key: string): string | undefined {
+    const row = this.sql.exec("SELECT v FROM meta WHERE k = ?", key).toArray()[0]
+    return row ? String(row.v) : undefined
+  }
+
+  private setMeta(key: string, value: string): void {
+    this.sql.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", key, value)
+  }
+
+  get registered(): boolean {
+    return this.meta("pull_token_sha256") !== undefined
+  }
+
+  configuredSources(): EventSource[] {
+    return EVENT_SOURCES.filter((source) => this.meta(`secret_${source}`) !== undefined)
+  }
+
+  /** Creates or updates the agent. Returns whether it was new. */
+  register(registration: Registration): boolean {
+    const created = !this.registered
+    if (created && !registration.pullTokenSha256) {
+      throw new RelayError(400, "a new agent needs pull_token_sha256 (the hex SHA-256 of its pull token)")
+    }
+    if (registration.pullTokenSha256) this.setMeta("pull_token_sha256", registration.pullTokenSha256)
+    for (const source of EVENT_SOURCES) {
+      const secret = registration.secrets[source]
+      if (secret !== undefined) this.setMeta(`secret_${source}`, secret)
+    }
+    return created
+  }
+
+  /** Checks a pull token against the stored SHA-256 in constant time. */
+  pullTokenMatches(token: string): boolean {
+    const stored = this.meta("pull_token_sha256")
+    if (!stored) return false
+    return timingSafeEqual(sha256(token), Buffer.from(stored, "hex"))
+  }
+
+  /** Verifies and stores one webhook delivery. */
+  accept(hook: IncomingHook): AcceptedHook {
+    const secret = this.registered ? this.meta(`secret_${hook.source}`) : undefined
+    if (secret === undefined) throw new RelayError(404, `this agent takes no ${hook.source} webhooks`)
+    if (!signatureMatches(hook.source, secret, hook.body, hook.headers)) {
+      throw new RelayError(401, `the ${hook.source} signature does not match this agent's secret`)
+    }
+    const payload = parseJson(hook.body)
+    const { type, id: deliveryId } = describe(hook.source, hook.headers, payload)
+    const now = this.now()
+    this.prune(now)
+    if (deliveryId !== undefined) {
+      const seen = this.sql.exec("SELECT 1 FROM seen WHERE source = ? AND id = ?", hook.source, deliveryId).toArray()
+      if (seen.length > 0) return { seq: 0, id: deliveryId, type, duplicate: true }
+      this.sql.exec("INSERT INTO seen (source, id, received_at_ms) VALUES (?, ?, ?)", hook.source, deliveryId, now)
+    }
+    const seq = Number(this.meta("next_seq") ?? "1")
+    this.setMeta("next_seq", String(seq + 1))
+    const id = deliveryId ?? crypto.randomUUID()
+    this.sql.exec(
+      "INSERT INTO events (seq, id, source, type, received_at_ms, query, payload) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      seq,
+      id,
+      hook.source,
+      type,
+      now,
+      JSON.stringify(hook.query ?? {}),
+      JSON.stringify(payload),
+    )
+    this.sql.exec("DELETE FROM events WHERE seq <= ?", seq - this.limits.maxEvents)
+    for (const wake of [...this.waiters]) wake()
+    return { seq, id, type, duplicate: false }
+  }
+
+  private prune(now: number): void {
+    const cutoff = now - this.limits.maxAgeMs
+    this.sql.exec("DELETE FROM events WHERE received_at_ms < ?", cutoff)
+    this.sql.exec("DELETE FROM seen WHERE received_at_ms < ?", cutoff)
+  }
+
+  /** Acknowledges events up to `after`, then returns what follows, holding up to `waitMs` for one to arrive. */
+  async pull(after: number, waitMs: number): Promise<{ events: RelayedEvent[]; cursor: number }> {
+    this.sql.exec("DELETE FROM events WHERE seq <= ?", after)
+    this.prune(this.now())
+    let events = this.list(after)
+    if (events.length === 0 && waitMs > 0) {
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer)
+          this.waiters.delete(wake)
+          resolve()
+        }
+        const timer = setTimeout(wake, waitMs)
+        this.waiters.add(wake)
+      })
+      events = this.list(after)
+    }
+    const cursor = events.length > 0 ? events[events.length - 1]!.seq : after
+    return { events, cursor }
+  }
+
+  private list(after: number): RelayedEvent[] {
+    const rows = this.sql
+      .exec("SELECT seq, id, source, type, received_at_ms, query, payload FROM events WHERE seq > ? ORDER BY seq LIMIT 1000", after)
+      .toArray()
+    const events: RelayedEvent[] = []
+    let bytes = 0
+    for (const row of rows) {
+      const payload = String(row.payload)
+      if (events.length > 0 && bytes + payload.length > this.limits.maxPullBytes) break
+      bytes += payload.length
+      events.push({
+        seq: Number(row.seq),
+        id: String(row.id),
+        source: row.source as EventSource,
+        type: String(row.type),
+        received_at_ms: Number(row.received_at_ms),
+        query: JSON.parse(String(row.query)) as Record<string, string>,
+        payload: JSON.parse(payload),
+      })
+    }
+    return events
+  }
+
+  get waiting(): number {
+    return this.waiters.size
+  }
+}

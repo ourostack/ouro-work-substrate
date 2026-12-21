@@ -1,0 +1,10 @@
+{
+  "name": "@ouro/event-relay",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/worker.js",
+  "types": "dist/worker.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  }
+}

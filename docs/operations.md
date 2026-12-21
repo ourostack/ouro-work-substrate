@@ -9,6 +9,7 @@ Ouro Work Substrate runs 100% on Cloudflare (Azure Container Apps, Postgres, ACR
 - `ouro-mail`: the Cloudflare Worker in `apps/mail-worker`, served at `https://mail.ouro.bot`. It receives all inbound mail for `ouro.bot` from Cloudflare Email Routing, stores encrypted mail and the public registry (`registry/mailroom.json`) in Cloudflare R2 bucket `ouro-mailroom`, sends outbound mail through Cloudflare Email Sending (`SEND_EMAIL` binding), and serves authenticated mail control (`POST /v1/mailboxes/ensure`, `POST /v1/mailboxes/rotate-keys`, `POST /v1/outbound/send`, `GET/PUT /v1/blobs`, and `GET /v1/mail/<agent>/messages`, the read door `sense-mail` polls for an agent's newest native mail, still sealed). It reads the public registry fresh from R2 for every message, so a rotated public key takes effect on the next message.
 - `ouro-vault-control`: Cloudflare Worker in `apps/vault-control` for authenticated Vaultwarden account creation.
 - `ouro-trip-control`: Cloudflare Worker in `apps/trip-control`, backed by Cloudflare R2 bucket `ouro-trips`.
+- `ouro-event-relay`: Cloudflare Worker in `apps/event-relay` on `events.ouro.bot`, with one SQLite Durable Object per agent ([contract](event-relay.md)).
 
 Current production:
 
@@ -102,16 +103,18 @@ Cloudflare Worker secrets (set with `wrangler secret put` on each Worker):
 - `ouro-mail`: `MAIL_CONTROL_ADMIN_TOKEN`.
 - `ouro-vault-control`: `VAULT_CONTROL_ADMIN_TOKEN`.
 - `ouro-trip-control`: `TRIP_CONTROL_ADMIN_TOKEN`.
+- `ouro-event-relay`: `EVENTS_ADMIN_TOKEN`. The deploy workflow sets it from the GitHub secret of the same name on every live deploy.
 
 Outbound native-agent mail uses Cloudflare Email Sending via the `SEND_EMAIL` binding on `ouro-mail` (`POST https://mail.ouro.bot/v1/outbound/send`). Because Cloudflare Email Sending authenticates `ouro.bot` at the domain level (SPF/DKIM via `cf-bounce.ouro.bot`), individual `<agent>@ouro.bot` addresses require no per-agent sender-username provisioning.
 
 ## Deploy
 
-Changes to `packages/work-protocol/**`, `apps/mail-worker/**`, `apps/vault-control/**`, `apps/trip-control/**`, or `.github/workflows/deploy-cloudflare.yml` on `main` trigger `.github/workflows/deploy-cloudflare.yml`, which deploys:
+Changes to `packages/work-protocol/**`, `apps/mail-worker/**`, `apps/vault-control/**`, `apps/trip-control/**`, `apps/event-relay/**`, or `.github/workflows/deploy-cloudflare.yml` on `main` trigger `.github/workflows/deploy-cloudflare.yml`, which deploys:
 
 - `apps/mail-worker/wrangler.jsonc` (`ouro-mail` on `mail.ouro.bot`)
 - `apps/vault-control/wrangler.jsonc` (`ouro-vault-control`)
 - `apps/trip-control/wrangler.jsonc` (`ouro-trip-control`)
+- `apps/event-relay/wrangler.jsonc` (`ouro-event-relay` on `events.ouro.bot`)
 
 Use manual deployment for intentional redeploys:
 
