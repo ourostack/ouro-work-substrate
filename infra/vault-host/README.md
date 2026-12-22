@@ -6,8 +6,8 @@ What keeps it up:
 
 - **Its own VM.** Other jobs use other Colima profiles (`ouroprobe` is started and stopped by probe runs). Don't put anything else in `ouro-vault`, and don't move the vault into a shared VM.
 - **`bot.ouro.vault-vm`**, a launchd job that runs `colima start ouro-vault` at login and every 5 minutes. `colima start` does nothing when the VM is running. After a reboot or a stop, the VM and the containers (`restart: unless-stopped`) are back in about 4 minutes.
-- **`bot.ouro.vault-backup`**, which dumps Postgres nightly at 03:15 into `~/ouro-vault-stack/backups/`. It keeps a dump only if `pg_dump` wrote bytes, and it prunes dumps older than 14 days only after a good one.
-- **`ouro-v2 doctor --all`'s infra lines** (`vault` and `vault-backup`), which a launchd job on ouroboros-host (`bot.ouro.doctor`) runs every 15 minutes and tells Slugger about once when either turns red: the vault stops answering `https://vault.ouro.bot/alive`, or the newest dump is empty or more than 26 hours old. The entries live under `infra` in `~/.ouro-cli/fleet.json`.
+- **`bot.ouro.vault-backup`**, which dumps Postgres nightly at 03:15 into `~/ouro-vault-stack/backups/`. It keeps a dump only if `pg_dump` wrote bytes, and it prunes dumps older than 14 days only after a good one. It then copies the dump to `aris-mac-mini:ouro-vault-backups/`, checks the sha256 and logs `offhost ok` or `offhost FAILED` in `backups/bot.ouro.vault-backup.log`.
+- **`ouro-v2 doctor --all`'s infra lines** (`vault`, `vault-backup` and `vault-backup-offhost`), which a launchd job on ouroboros-host (`bot.ouro.doctor`) runs every 15 minutes and tells Slugger about once when any turns red: the vault stops answering `https://vault.ouro.bot/alive`, the newest dump is empty or more than 26 hours old, or the last good copy to the mini (`backups/offhost-ok`) is. The entries live under `infra` in `~/.ouro-cli/fleet.json`.
 
 ## Install or repair
 
@@ -23,7 +23,7 @@ curl -sI https://vault.ouro.bot | head -1           # HTTP/2 200
 
 - **530 with `error code: 1033`** means the tunnel has no connector. Run `colima list`: if `ouro-vault` is not Running, run `launchctl kickstart gui/$(id -u)/bot.ouro.vault-vm` and wait about 4 minutes. Its log is `~/ouro-vault-stack/backups/bot.ouro.vault-vm.log`. `cloudflared tunnel info ouro-vault` lists live connectors.
 - **502**: the tunnel is up but Vaultwarden isn't. Check `docker --context colima-ouro-vault ps` and `docker --context colima-ouro-vault logs ouro-vaultwarden`.
-- **Restore**: `docker --context colima-ouro-vault exec -i ouro-vault-db pg_restore --clean --no-owner --no-acl -U vaultwarden -d vaultwarden < <dump>`. Use the newest non-empty dump in `~/ouro-vault-stack/backups/`.
+- **Restore**: `docker --context colima-ouro-vault exec -i ouro-vault-db pg_restore --clean --no-owner --no-acl -U vaultwarden -d vaultwarden < <dump>`. Use the newest non-empty dump in `~/ouro-vault-stack/backups/`, or on the mini in `~/ouro-vault-backups/` if this host's disk is gone.
 
 ## History
 
