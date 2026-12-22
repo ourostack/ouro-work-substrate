@@ -3,6 +3,7 @@
 #   vault.sh status             which side serves vault.ouro.bot, how old the other copy is, what differs
 #   vault.sh to sanctuary       move it (from ouroboros-host; `to ouroboros-host` brings it back)
 #   vault.sh serve              serve from this side, when the other one is dead
+#   vault.sh settle "..."       record what you chose for the entries `status` lists as set aside
 # launchd runs `tick` and `copy` on ouroboros-host. The rest are steps these run, here or on the other side.
 #
 # Which side should serve is worked out each time from the databases: the one that went live last has the newest
@@ -103,8 +104,19 @@ SQL
 choose() {
   echo "Entries last changed $("$0" last) on ouroboros-host ($near) and $(at sanctuary last) on sanctuary ($far). Run serve on the side with the later one: $0 serve here, or $FAR/vault.sh serve on sanctuary, which needs this Mac's stopped first ($0 idle)"
 }
-# When the two databases parted: the later of the times their copies were taken.
-parted() { printf '%s\n' "$("$0" taken)" "$(at sanctuary taken)" | sort | tail -1; }
+# After look, with both sides reachable: entries written on the older side since the two databases parted (the later of
+# the times their copies were taken) that the newest doesn't have as they are, and that no agent has settled yet.
+set_aside() {
+  local here there split old new
+  here="$("$0" taken)" || die "can't tell when this side's copy was taken"
+  there="$(at sanctuary taken)" || die "can't tell when sanctuary's copy was taken"
+  split="$(printf '%s\n' "$here" "$there" | sort | tail -1)"
+  [ -n "$split" ] || return 0
+  old="$(at "$(other "$newest")" late "$split")" || die "can't list what was written on $(other "$newest")"
+  new="$(at "$newest" late "$split")" || die "can't list what was written on $newest"
+  { echo "$new"; [ ! -e "$ROOT/backups/settled.log" ] || cat "$ROOT/backups/settled.log"; } |
+    awk 'NR == FNR { known[$0]; next } $0 != "" && !($0 in known)' - <(echo "$old") || die "can't compare the two sides"
+}
 # With `newest`, writes down that this side goes live before anybody can reach it, so no side ever serves unmarked.
 # If nobody can then reach it, the old mark comes back: the other side may be serving.
 start() {
@@ -183,7 +195,8 @@ SQL
   last) ! has_users || sql vaultwarden <<< "SELECT max(updated_at) FROM ciphers" ;; # when an entry here last changed
   late) # stamp: entries written here since then
     stamp_ok "${2:-}"
-    ! has_users || sql vaultwarden <<< "SELECT uuid, updated_at FROM ciphers WHERE updated_at >= to_timestamp('$2', 'YYYYMMDDHH24MISS')::timestamp ORDER BY 2"
+    there="$(sql vaultwarden <<< "SELECT to_regclass('ciphers') IS NOT NULL")" # a new side has no tables yet
+    [ "$there" = f ] || sql vaultwarden <<< "SELECT uuid, updated_at FROM ciphers WHERE updated_at >= to_timestamp('$2', 'YYYYMMDDHH24MISS')::timestamp ORDER BY 2"
     ;;
 
   vm)
@@ -218,6 +231,12 @@ SQL
         ;;
       *) die "$(say "sanctuary can't be reached and may have the newest vault, so nothing was started. If sanctuary is dead, run $0 serve")" ;;
     esac
+    if [ "$far" != unreachable ]; then
+      list="$(set_aside)"
+      # doctor goes red when this file is missing or old: something is set aside, or this can't be checked
+      if [ -z "$list" ]; then say "ok" > "$ROOT/backups/nothing-set-aside"
+      else rm -f "$ROOT/backups/nothing-set-aside"; say "entries are set aside: $0 status lists them, $0 settle records what was chosen"; fi
+    fi
     ;;
   copy)
     look
@@ -245,8 +264,8 @@ SQL
       "sanctuary ouroboros-host serves idle" | "ouroboros-host sanctuary idle serves") ;;
       *) die "not moved: ouroboros-host $near, sanctuary $far. $0 status says what to do; then run this again" ;;
     esac
-    split="$(parted)"
-    late="${split:+$(at "$to" late "$split")}"
+    list="$(set_aside)"
+    [ -z "$list" ] || die "not moved: $to has entries that $from lacks, and the move would put them out of sight. $0 status lists them; settle them first"
     back() {
       # The move worked if the new side serves, or if it can't be asked but vault.ouro.bot answers with the old side stopped.
       local is newest=newest
@@ -267,7 +286,16 @@ SQL
     [[ "$(at "$from" state)" = idle* ]] || die "$from started again during the copy"
     at "$to" serve "$stamp"
     trap - EXIT
-    [ -z "$late" ] || { echo "written on $to before, never on $from, and now only in $to's newest was_ database (entry id, time):"; echo "$late"; }
+    ;;
+  settle) # what you chose: records it beside the entries it covers, and stops listing them
+    [ "$ME" = ouroboros-host ] || { echo "run this on ouroboros-host" >&2; exit 2; }
+    [ -n "${2:-}" ] || { echo "say what you chose and why: vault.sh settle \"...\"" >&2; exit 2; }
+    look
+    [ "$far" != unreachable ] || die "sanctuary can't be reached, so there is nothing to compare with"
+    list="$(set_aside)"
+    [ -n "$list" ] || { echo "nothing is set aside"; exit 0; }
+    printf '# %s %s\n%s\n' "$(date -u +%FT%TZ)" "${2//$'\n'/ }" "$list" >> "$ROOT/backups/settled.log"
+    echo "settled: $(grep -c . <<< "$list") entries, recorded in $ROOT/backups/settled.log. They stay in the old database"
     ;;
   status)
     [ "$ME" = ouroboros-host ] || { echo "$ME: $("$0" state), vault.ouro.bot answers $(code https://vault.ouro.bot/alive)"; exit 0; }
@@ -278,16 +306,17 @@ SQL
     echo "newest vault: $newest"
     echo "last copied: $(cat "$ROOT/backups/second-copy-ok" 2>/dev/null || echo never)"
     [ "$newest" != unknown ] || die "sanctuary can't be reached. If it is dead, run $0 serve"
+    list=
     if [ "$far" != unreachable ]; then
-      split="$(parted)"
-      late="${split:+$(at "$(other "$newest")" late "$split")}"
-      [ -z "$late" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$late"; }
+      list="$(set_aside)"
+      [ -z "$list" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$list"
+        echo "Add the ones worth keeping to the vault that serves, then run $0 settle \"what you chose\""; }
     fi
     case "$newest $near $far" in
-      "ouroboros-host serves idle" | "sanctuary idle serves") [ -z "${late:-}" ] || exit 1 ;;
+      "ouroboros-host serves idle" | "sanctuary idle serves") [ -z "$list" ] || exit 1 ;;
       "sanctuary "*" idle" | "sanctuary "*" partial") die "sanctuary's vault went live last but isn't serving. $(choose)" ;;
       *) die "not as it should be: $0 tick settles it, or says what to run" ;;
     esac
     ;;
-  *) sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,7s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
 esac

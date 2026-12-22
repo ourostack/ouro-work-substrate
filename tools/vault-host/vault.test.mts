@@ -147,8 +147,31 @@ vault("a Mac that comes back stops serving, and what was written there meanwhile
   const status = w.run("near", "status")
   assert.equal(status.status, 1)
   assert.match(status.stdout, /missing on sanctuary[^]*late\|/)
+  assert.doesNotMatch(status.stdout, /^a\|/m, "sanctuary has this one")
+  const ok = `${w.env.HOME}/ouro-vault-stack/backups/nothing-set-aside`
+  assert.equal(fs.existsSync(ok), false, "doctor goes red")
+  assert.match(w.run("near", "to", "ouroboros-host").stderr, /settle them first/)
+  assert.equal(w.run("near", "settle").status, 2, "it wants to know what was chosen")
+  w.ok("near", "settle", "kept sanctuary's; late was a test")
+  assert.match(fs.readFileSync(`${w.env.HOME}/ouro-vault-stack/backups/settled.log`, "utf8"), /late was a test\nlate\|/)
+  w.ok("near", "status")
+  w.ok("near", "tick")
+  assert.equal(fs.existsSync(ok), true)
+  w.sql("near", "INSERT INTO ciphers VALUES ('later', now() AT TIME ZONE 'utc' + interval '1 hour')")
+  w.ok("near", "tick")
+  assert.equal(fs.existsSync(ok), false, "red again at once for an entry nobody has settled")
+  w.ok("near", "settle", "a test too")
   nextSecond(w)
-  assert.match(w.ok("near", "to", "ouroboros-host"), /was_ database[^]*late\|/, "a move back says so once more")
+  w.ok("near", "to", "ouroboros-host")
+})
+
+vault("a check that can't read a side never says nothing is set aside", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "to", "sanctuary")
+  w.sql("near", "ALTER TABLE ciphers RENAME COLUMN updated_at TO unreadable")
+  assert.notEqual(w.run("near", "tick").status, 0)
+  assert.equal(fs.existsSync(`${w.env.HOME}/ouro-vault-stack/backups/nothing-set-aside`), false)
 })
 
 vault("sanctuary coming back from the dead doesn't win over the Mac that took over", () => {
