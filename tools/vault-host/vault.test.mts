@@ -4,7 +4,7 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import * as fs from "node:fs"
 import * as path from "node:path"
-import { after, test } from "node:test"
+import { afterEach, test } from "node:test"
 
 const script = path.resolve(import.meta.dirname, "../../infra/vault-host/vault.sh")
 const pgBin = ["/opt/homebrew/opt/postgresql@17/bin", ...["18", "17", "16", "15", "14"].map((v) => `/usr/lib/postgresql/${v}/bin`)]
@@ -30,6 +30,7 @@ const stubs: Record<string, string> = {
   ssh: `[ ! -e $W/far/unreachable ] || exit 255
     while [ "$1" != sanctuary ]; do shift; done; shift 2
     [ ! -e $W/ssh-loses-$1 ] || exit 255
+    [ ! -e $W/ssh-drops-after-$1 ] || { SIDE=far ${script} "$@"; touch $W/far/unreachable; exit 255; }
     export SIDE=far; exec ${script} "$@"`,
   docker: `D=$W/$SIDE verb=$1; shift
     case "$verb" in
@@ -44,8 +45,9 @@ const stubs: Record<string, string> = {
 }
 
 const worlds: string[] = []
-after(() => {
-  for (const w of worlds) {
+// After each test, not at the end: a Mac has shared memory for only about 30 Postgres servers.
+afterEach(() => {
+  for (const w of worlds.splice(0)) {
     for (const side of ["near", "far"]) spawnSync(`${pgBin}/pg_ctl`, ["-D", `${w}/${side}/pg`, "-m", "immediate", "stop"])
     fs.rmSync(w, { recursive: true, force: true })
   }
@@ -197,7 +199,9 @@ vault("a move killed or cut off part-way is put right by the 5-minute job", () =
   assert.notEqual(w.run("near", "to", "ouroboros-host").status, 0)
   for (const verb of ["dump", "resume"]) w.clear(`ssh-loses-${verb}`)
   assert.equal(w.serving(), "nobody")
-  w.ok("near", "tick")
+  assert.match(w.run("near", "tick").stderr, /isn't serving, so nothing was started/)
+  assert.equal(w.serving(), "nobody", "only a person or agent starts sanctuary's vault")
+  w.ok("far", "resume", "newest")
   assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
 
   w.set("near/run/ouro-vault-tunnel")
@@ -226,12 +230,59 @@ vault("an empty vault is never dumped or served, and the nightly dump comes from
   assert.notEqual(w.run("far", "serve").status, 0)
   assert.notEqual(w.run("far", "dump").status, 0)
   w.write("near", "a")
-  w.clear("near/run/ouro-vault-tunnel")
   assert.match(w.ok("near", "dump-newest"), /ciphers/)
-  w.set("near/run/ouro-vault-tunnel")
   w.ok("near", "to", "sanctuary")
   w.set("far/unreachable")
   assert.notEqual(w.run("near", "dump-newest").status, 0)
+})
+
+vault("losing touch with sanctuary after it serves doesn't undo the move", () => {
+  const w = world()
+  w.write("near", "a")
+  w.set("ssh-drops-after-serve")
+  assert.match(w.run("near", "to", "sanctuary").stderr, /lost touch with sanctuary, but it serves/)
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a"])
+})
+
+vault("a write only on the side that died is listed when it comes back", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "to", "sanctuary")
+  w.sql("far", "INSERT INTO ciphers VALUES ('only-far', now() AT TIME ZONE 'utc' + interval '1 hour')")
+  w.set("far/unreachable")
+  w.ok("near", "serve") // sanctuary died before any copy came back
+  w.clear("far/unreachable")
+  w.ok("near", "tick")
+  assert.match(w.run("near", "status").stdout, /missing on ouroboros-host[^]*only-far\|/)
+})
+
+vault("a rebuilt Mac doesn't bring back sanctuary's old vault, and serve there takes the newest copy", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "to", "sanctuary")
+  nextSecond(w)
+  w.ok("near", "to", "ouroboros-host")
+  w.write("near", "new")
+  nextSecond(w)
+  w.ok("near", "copy")
+  w.ok("near", "idle")
+  w.sql("near", "DROP DATABASE vaultwarden", "postgres")
+  w.sql("near", "CREATE DATABASE vaultwarden", "postgres")
+  assert.notEqual(w.run("near", "tick").status, 0)
+  assert.equal(w.serving(), "nobody")
+  w.ok("far", "serve")
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a new"])
+})
+
+vault("a serve that fails on sanctuary doesn't keep the returning Mac down", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "copy")
+  w.ok("near", "idle")
+  w.set("far/no-start-ouro-vaultwarden")
+  assert.notEqual(w.run("far", "serve").status, 0)
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "near")
 })
 
 vault("a move that fails leaves the vault where it was", () => {

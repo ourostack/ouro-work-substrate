@@ -57,9 +57,10 @@ ssh -o BatchMode=yes sanctuary "umask 077; mkdir -p $FAR/data"
 scp -pq "$HERE/vault.sh" "sanctuary:$FAR/vault.sh"
 unset DOCKER_CONTEXT
 far() { DOCKER_HOST=ssh://sanctuary VAULT_DATA="$FAR/data" TUNNEL_RESTART=unless-stopped compose "$@"; }
-if ssh -o BatchMode=yes sanctuary "$FAR/vault.sh" state 2>/dev/null | grep -qv '^idle'; then
-  echo "sanctuary is serving, so its containers were left as they are"
-else
-  far up --no-start # also takes a changed image or .env
-fi
+has="$(ssh -o BatchMode=yes sanctuary "docker ps -aq --filter name=ouro-vault")"
+state="$([ -z "$has" ] || ssh -o BatchMode=yes sanctuary "$FAR/vault.sh" state)"
+case "${has:+has }$state" in
+  "" | "has idle"*) far up --no-start ;; # also takes a changed image or setting
+  *) echo "sanctuary isn't idle ($state), so its containers were left as they are" ;;
+esac
 far start vault-db

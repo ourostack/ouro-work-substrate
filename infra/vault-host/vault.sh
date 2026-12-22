@@ -71,27 +71,36 @@ copy() { # from, to; sets stamp
   say "ok $1's vault, loaded on $2 as copy_$stamp" | tee "$ROOT/backups/second-copy-ok" # doctor reads this file's age
 }
 
-# Marks this side's database live now. With a copy's name, that copy takes the live name first, and what had it stays as
-# was_<time>. `newer` picks the newest copy, if it was taken after this side last went live.
-go_live() {
+# Gives a copy the live name, in one transaction; what had it stays as was_<time>. `newer` picks the newest copy, and
+# only if it was taken after this side's own vault was.
+swap() {
   sql postgres <<SQL
 DO \$\$
-DECLARE pick text := '$1'; live text; now_utc text := to_char(clock_timestamp() AT TIME ZONE 'utc', 'YYYYMMDDHH24MISSUS');
+DECLARE pick text := '$1'; live text;
 BEGIN
   SELECT coalesce(shobj_description(oid, 'pg_database'), '') INTO live FROM pg_database WHERE datname = 'vaultwarden';
   IF pick = 'newer' THEN
     SELECT max(datname::text COLLATE "C") INTO pick FROM pg_database WHERE datname ~ '^copy_\d{14}\$';
-    IF substr(pick, 6) COLLATE "C" <= split_part(live, ' ', 1) THEN pick := NULL; END IF;
+    IF substr(pick, 6) COLLATE "C" <= greatest(split_part(live, ' ', 1) COLLATE "C", split_part(live, ' ', 2) COLLATE "C") THEN RETURN; END IF;
   END IF;
-  IF pick <> '' THEN
-    EXECUTE format('ALTER DATABASE vaultwarden RENAME TO %I', 'was_' || now_utc);
-    EXECUTE format('ALTER DATABASE %I RENAME TO vaultwarden', pick);
-    live := '- ' || substr(pick, 6);
-  END IF;
-  EXECUTE format('COMMENT ON DATABASE vaultwarden IS %L', now_utc || ' ' || split_part(live, ' ', 2));
+  IF pick IS NULL THEN RETURN; END IF;
+  EXECUTE format('ALTER DATABASE vaultwarden RENAME TO %I', 'was_' || to_char(clock_timestamp() AT TIME ZONE 'utc', 'YYYYMMDDHH24MISSUS'));
+  EXECUTE format('ALTER DATABASE %I RENAME TO vaultwarden', pick);
+  EXECUTE format('COMMENT ON DATABASE vaultwarden IS %L', ' ' || substr(pick, 6));
 END \$\$;
 SQL
 }
+# Writes on this side's database that it went live now, before when its copy was taken. Only a side that answers gets it.
+mark() {
+  sql postgres <<'SQL'
+DO $$ BEGIN
+  EXECUTE format('COMMENT ON DATABASE vaultwarden IS %L', to_char(clock_timestamp() AT TIME ZONE 'utc', 'YYYYMMDDHH24MISSUS') || ' ' ||
+    (SELECT split_part(coalesce(shobj_description(oid, 'pg_database'), ''), ' ', 2) FROM pg_database WHERE datname = 'vaultwarden'));
+END $$;
+SQL
+}
+# When the two databases parted: the later of the times their copies were taken.
+parted() { printf '%s\n' "$("$0" taken)" "$(at sanctuary taken)" | sort | tail -1; }
 start() {
   docker start ouro-vaultwarden >/dev/null
   answers http://127.0.0.1:8222/alive 60 || die "Vaultwarden doesn't answer on $ME; see docker logs ouro-vaultwarden"
@@ -129,15 +138,16 @@ SQL
     [ -n "$(sql postgres <<< "SELECT 1 FROM pg_database WHERE datname ~ '^copy_\d{14}$' LIMIT 1")" ] || has_users ||
       die "nothing to serve: $ME has no vault with users in it and no copy of one"
     "$0" idle
-    if [ -n "${2:-}" ]; then go_live "copy_$2"; else go_live newer; fi
+    if [ -n "${2:-}" ]; then swap "copy_$2"; else swap newer; fi
     start
+    mark
     taken="$("$0" taken)"
     echo "$ME serves vault.ouro.bot${taken:+, from the copy taken $taken UTC}"
     ;;
-  resume) # serves what this side already has; `resume newest` also marks it the newest
+  resume) # serves what this side already has; `resume newest` also makes it count as the newest, as after a restore
     has_users || die "nothing to resume: $ME's vault has no users"
-    [ "${2:-}" != newest ] || go_live ""
     start
+    [ "${2:-}" != newest ] || mark
     ;;
   idle) docker stop ouro-vault-tunnel ouro-vaultwarden >/dev/null ;;
   state) # what runs, then when this side's database went live
@@ -151,37 +161,41 @@ SQL
     echo "$is $live"
     ;;
   taken) sql postgres <<< "SELECT split_part(shobj_description(oid, 'pg_database'), ' ', 2) FROM pg_database WHERE datname = 'vaultwarden'" ;;
-  late) # stamp: entries written here after the other side's copy was taken
+  late) # stamp: entries written here since then
     stamp_ok "${2:-}"
     ! has_users || sql vaultwarden <<< "SELECT uuid, updated_at FROM ciphers WHERE updated_at >= to_timestamp('$2', 'YYYYMMDDHH24MISS')::timestamp ORDER BY 2"
     ;;
 
-  vm) docker version >/dev/null 2>&1 || colima start ouro-vault --cpus 2 --memory 2 --disk 10 --vm-type vz --mount-type virtiofs --activate=false ;;
-  tick) # makes the side with the newest vault serve, and the other one stop
+  vm)
+    docker version >/dev/null 2>&1 || colima start ouro-vault --cpus 2 --memory 2 --disk 10 --vm-type vz --mount-type virtiofs --activate=false
+    for _ in $(seq 60); do ! docker exec ouro-vault-db pg_isready -q -U vaultwarden 2>/dev/null || break; sleep 1; done
+    ;;
+  tick) # makes this Mac serve if it has the newest vault, and stops the side that hasn't. It never starts sanctuary's.
     "$0" vm
-    moving() { pgrep -f 'vault\.sh to ' >/dev/null; } # `to` cleans up after itself; if it was killed, this does
-    ! moving || exit 0
+    moving() { pgrep -f '^([^ ]*/)?bash [^ ]*vault\.sh to (sanctuary|ouroboros-host)$' >/dev/null; }
+    # `to` cleans up after itself. If it was killed, this does.
+    ! moving || { say "a move is running, so nothing was changed"; exit 0; }
     look
-    ! moving || exit 0
-    case "$newest" in
-      sanctuary)
-        [ "$far" = serves ] || { at sanctuary resume; say "sanctuary has the newest vault and wasn't serving it, so it serves again"; }
-        [ "$near" = idle ] || { "$0" idle; say "sanctuary has the newest vault, so this Mac stopped serving"; }
+    ! moving || { say "a move is running, so nothing was changed"; exit 0; }
+    case "$newest $far" in
+      "sanctuary serves") [ "$near" = idle ] || { "$0" idle; say "sanctuary serves the newest vault, so this Mac stopped serving"; } ;;
+      sanctuary*) die "$(say "sanctuary's vault went live last but isn't serving, so nothing was started. Run $FAR/vault.sh serve there; if its vault is lost, run $0 serve here")" ;;
+      "ouroboros-host unreachable")
+        # Only Cloudflare can say whether sanctuary serves. 530 is its answer when no connector runs at all.
+        connect() {
+          runs ouro-vault-tunnel || { docker start ouro-vault-tunnel >/dev/null; say "WARNING: started the connector without reaching sanctuary; if sanctuary served while this Mac was off, it has newer writes"; }
+        }
+        case "$(sanctuary_connected)" in
+          yes) ! runs ouro-vault-tunnel || { docker stop ouro-vault-tunnel >/dev/null; say "Cloudflare lists sanctuary's connector, so this Mac's stopped"; } ;;
+          no) connect ;;
+          unknown) [ "$(code https://vault.ouro.bot/alive)" != 530 ] || connect ;;
+        esac
         ;;
-      ouroboros-host)
-        if [ "$far" = unreachable ]; then
-          # Only Cloudflare can say whether sanctuary serves. 530 is its answer when no connector runs at all.
-          case "$(sanctuary_connected)" in
-            yes) ! runs ouro-vault-tunnel || { docker stop ouro-vault-tunnel >/dev/null; say "Cloudflare lists sanctuary's connector, so this Mac's stopped"; } ;;
-            no) runs ouro-vault-tunnel || { docker start ouro-vault-tunnel >/dev/null; say "started the connector"; } ;;
-            unknown) runs ouro-vault-tunnel || [ "$(code https://vault.ouro.bot/alive)" != 530 ] || { docker start ouro-vault-tunnel >/dev/null; say "started the connector"; } ;;
-          esac
-        else
-          [ "$far" = idle ] || { at sanctuary idle; say "this Mac has the newest vault, so sanctuary stopped serving"; }
-          [ "$near" = serves ] || { "$0" resume; say "this Mac serves again"; }
-        fi
+      ouroboros-host*)
+        [ "$far" = idle ] || { at sanctuary idle; say "this Mac has the newest vault, so sanctuary stopped serving"; }
+        [ "$near" = serves ] || { "$0" resume; say "this Mac serves again"; }
         ;;
-      *) die "$(say "sanctuary can't be reached and may have the newest vault, so nothing starts here. If sanctuary is dead, run $0 serve")" ;;
+      *) die "$(say "sanctuary can't be reached and may have the newest vault, so nothing was started. If sanctuary is dead, run $0 serve")" ;;
     esac
     ;;
   copy)
@@ -194,8 +208,10 @@ SQL
     ;;
   dump-newest)
     look
-    [ "$newest" != unknown ] || die "no dump: sanctuary can't be reached and may have the newest vault"
-    at "$newest" dump
+    case "$newest $near $far" in
+      "ouroboros-host serves "* | "sanctuary "*" serves") at "$newest" dump ;;
+      *) die "no dump: the side with the newest vault doesn't serve (ouroboros-host $near, sanctuary $far)" ;;
+    esac
     ;;
   to)
     to="${2:-}"
@@ -208,16 +224,18 @@ SQL
       "sanctuary ouroboros-host serves idle" | "ouroboros-host sanctuary idle serves") ;;
       *) die "not moved: ouroboros-host $near, sanctuary $far. If both can be reached, $0 tick settles it; then run this again" ;;
     esac
-    taken="$(at "$from" taken)"
-    late="${taken:+$(at "$to" late "$taken")}"
+    split="$(parted)"
+    late="${split:+$(at "$to" late "$split")}"
     back() {
+      # The old side is stopped, so an answer comes from the new one: the move worked and only its last word was lost.
+      if [ "$(code https://vault.ouro.bot/alive)" = 200 ]; then echo "lost touch with $to, but it serves vault.ouro.bot" >&2; return; fi
       at "$to" idle || true
       if at "$from" resume newest; then echo "the move failed, so $from still serves vault.ouro.bot" >&2
-      else echo "the move failed, and $from doesn't serve yet; the 5-minute job starts the side with the newest vault" >&2; fi
+      else echo "the move failed, and $from doesn't serve. Run vault.sh resume newest there" >&2; fi
     }
     trap back EXIT
     # From here until the other side answers, nobody can write, so nothing is left behind.
-    at "$from" idle
+    at "$from" idle || die "couldn't stop $from"
     copy "$from" "$to"
     [[ "$(at "$from" state)" = idle* ]] || die "$from started again during the copy"
     at "$to" serve "$stamp"
@@ -234,13 +252,13 @@ SQL
     echo "last copied: $(cat "$ROOT/backups/second-copy-ok" 2>/dev/null || echo never)"
     [ "$newest" != unknown ] || die "sanctuary can't be reached. If it is dead, run $0 serve"
     if [ "$far" != unreachable ]; then
-      taken="$(at "$newest" taken)"
-      late="${taken:+$(at "$(other "$newest")" late "$taken")}"
-      [ -z "$late" ] || { echo "written on $(other "$newest") after $newest's copy was taken, so missing on $newest (entry id, time):"; echo "$late"; exit 1; }
+      split="$(parted)"
+      late="${split:+$(at "$(other "$newest")" late "$split")}"
+      [ -z "$late" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$late"; exit 1; }
     fi
     case "$newest $near $far" in
       "ouroboros-host serves idle" | "sanctuary idle serves") ;;
-      *) die "not as it should be; the 5-minute job (or $0 tick) settles it once both sides can be reached" ;;
+      *) die "not as it should be: $0 tick settles it, or says what to run" ;;
     esac
     ;;
   *) sed -n '2,6s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
