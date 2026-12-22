@@ -58,14 +58,6 @@ export const mailWorker = {
   },
 
   async fetch(request: Request, env: MailWorkerEnv): Promise<Response> {
-    const { blobs, registry, storage, outboundSender } = services(env)
-    return handleControlRequest(request, {
-      registry,
-      blobs,
-      adminToken: env.MAIL_CONTROL_ADMIN_TOKEN,
-      domain: env.MAIL_DOMAIN,
-      storage,
-      ...(outboundSender ? { outboundSender } : {}),
-    })
+    return handleControlRequest(request, { ...services(env), adminToken: env.MAIL_CONTROL_ADMIN_TOKEN, domain: env.MAIL_DOMAIN })
   },
 }
