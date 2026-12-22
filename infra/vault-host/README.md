@@ -5,7 +5,8 @@ Vaultwarden for `vault.ouro.bot` runs on ouroboros-host in Docker, inside its ow
 What keeps it up:
 
 - **Its own VM.** Other jobs use other Colima profiles (`ouroprobe` is started and stopped by probe runs). Don't put anything else in `ouro-vault`, and don't move the vault into a shared VM.
-- **`bot.ouro.vault-vm`**, a launchd job that runs `colima start ouro-vault` at login and every 5 minutes. `colima start` does nothing when the VM is running. After a reboot or a stop, the VM and the containers (`restart: unless-stopped`) are back in about 4 minutes.
+- **`bot.ouro.vault-vm`**, a launchd job that runs `vault.sh tick` at login and every 5 minutes. It starts the VM if it's down, then this Mac's connector unless sanctuary's is running. The database and Vaultwarden come back by themselves (`restart: unless-stopped`).
+- **A second copy on sanctuary**, so the vault outlives this Mac. `bot.ouro.vault-copy` runs `vault.sh copy` every 15 minutes, and sanctuary serves nobody until someone moves the vault there. Sanctuary is in the same house as the Mac mini, so this doesn't cover the house losing power or network.
 - **`bot.ouro.vault-backup`**, which dumps Postgres nightly at 03:15 into `~/ouro-vault-stack/backups/`. It keeps a dump only if `pg_dump` wrote bytes, and it prunes dumps older than 14 days only after a good one. It then copies the dump to `aris-mac-mini:ouro-vault-backups/`, checks the sha256 and logs `offhost ok` or `offhost FAILED` in `backups/bot.ouro.vault-backup.log`.
 - **`ouro-v2 doctor --all`'s infra lines** (`vault`, `vault-backup` and `vault-backup-offhost`), which a launchd job on ouroboros-host (`bot.ouro.doctor`) runs every 15 minutes and tells Slugger about once when any turns red: the vault stops answering `https://vault.ouro.bot/alive`, the newest dump is empty or more than 26 hours old, or the last good copy to the mini (`backups/offhost-ok`) is. The entries live under `infra` in `~/.ouro-cli/fleet.json`.
 
@@ -14,10 +15,20 @@ What keeps it up:
 Secrets live only in `~/ouro-vault-stack/.env` (`VAULT_PG_PASSWORD`, `VAULT_ADMIN_TOKEN`, `CLOUDFLARE_TUNNEL_TOKEN`), and `rsa_key.pem` lives in `~/ouro-vault-stack/data/`. Never copy either into the repo, logs or chat.
 
 ```bash
-infra/vault-host/install.sh                         # copies compose + backup script, loads both launchd jobs; safe to rerun
+infra/vault-host/install.sh                         # both machines and the three launchd jobs; safe to rerun, never moves the vault
 cd ~/ouro-vault-stack && DOCKER_CONTEXT=colima-ouro-vault docker-compose up -d
 curl -sI https://vault.ouro.bot | head -1           # HTTP/2 200
 ```
+
+## Move it to sanctuary, or back
+
+`~/ouro-vault-stack/vault.sh status` shows which side serves, the age of the last copy and anything written on one side only.
+
+- **ouroboros-host is up:** `~/ouro-vault-stack/vault.sh to sanctuary`. To bring it back, `vault.sh to ouroboros-host`. Every write is carried over. The vault can't be reached while the last copy loads. If a step fails, the side that served before serves again.
+- **ouroboros-host is dead:** `ssh sanctuary /mnt/cache/appdata/ouro-vault/vault.sh serve`. It serves the last copy, so up to about 15 minutes of writes can be missing. When that Mac comes back, it sees sanctuary serving and stops itself within about 5 minutes.
+- **Written on both sides:** if both served for a moment, `status` lists the entries that exist only on the side that stopped. The agent that owns the vault adds the ones worth keeping through the side that serves and writes down what it chose. Deleted entries, and changes to anything but entries, aren't listed. Nothing is thrown away: each move keeps the database it replaced as `was_<time>`.
+
+How it avoids losing a write: a copy always loads into a new database, and `serve` renames the newest one into place in one transaction. A copy that arrives late is never read. The side that doesn't serve has its Vaultwarden stopped, and Docker keeps it stopped across reboots.
 
 ## When vault.ouro.bot fails
 

@@ -1,5 +1,5 @@
-# Vaultwarden for vault.ouro.bot on ouroboros-host, reached through Cloudflare Tunnel `ouro-vault`.
-# Runs in its own Colima VM (`ouro-vault`) so nothing else that uses Docker on the host can stop it.
+# Vaultwarden for vault.ouro.bot, reached through Cloudflare Tunnel `ouro-vault`. It serves from ouroboros-host, in its
+# own Colima VM (`ouro-vault`) so nothing else that uses Docker there can stop it. Its second copy is on sanctuary.
 # Install and recovery: infra/vault-host/README.md.
 name: ouro-vault
 services:
@@ -39,14 +39,15 @@ services:
       DATABASE_URL: postgresql://vaultwarden:${VAULT_PG_PASSWORD}@vault-db:5432/vaultwarden
       ADMIN_TOKEN: ${VAULT_ADMIN_TOKEN:?set VAULT_ADMIN_TOKEN}
     volumes:
-      - ./data:/data
+      - ${VAULT_DATA:-./data}:/data
     ports:
       - "127.0.0.1:8222:8080"
 
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: ouro-vault-tunnel
-    restart: unless-stopped
+    # `on-failure` doesn't come back after a reboot: on ouroboros-host, `vault.sh tick` first asks whether sanctuary serves.
+    restart: ${TUNNEL_RESTART:-on-failure}
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}
