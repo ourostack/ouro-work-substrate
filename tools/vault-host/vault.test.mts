@@ -39,6 +39,7 @@ const stubs: Record<string, string> = {
       version) [ $SIDE = near ] && echo arm64 || echo amd64 ;;
       inspect) shift 2; for c in "$@"; do [ -e $D/run/$c ] && echo true || echo false; done ;;
       start) [ ! -e $D/dies-at-$1 ] || { kill -9 $(ps -o ppid= -p $PPID) $PPID; exit 1; }
+        [ "$1" != ouro-vault-tunnel ] || [ ! -e $D/online-at-start ] || rm -f $D/offline $D/online-at-start $W/far/unreachable
         [ -e $D/no-start-$1 ] || touch $D/run/$1 ;;
       stop) for c in "$@"; do rm -f $D/run/$c; done ;;
       exec) [ "$1" = -i ] && shift; shift
@@ -316,6 +317,17 @@ vault("a Mac that loses its network during a move doesn't win when it's back", (
   w.write("far", "b")
   w.clear("near/offline")
   w.clear("far/unreachable")
+  w.ok("near", "tick")
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
+})
+
+vault("a Mac whose network returns while it undoes a move doesn't win either", () => {
+  const w = world()
+  w.write("near", "a")
+  w.set("offline-after-serve")
+  w.set("near/online-at-start")
+  assert.match(w.run("near", "to", "sanctuary").stderr, /to see which side serves/)
+  w.write("far", "b")
   w.ok("near", "tick")
   assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
 })

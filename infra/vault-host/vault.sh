@@ -209,7 +209,7 @@ SQL
         case "$(sanctuary_connected)" in
           yes) ! runs ouro-vault-tunnel || { docker stop ouro-vault-tunnel >/dev/null; say "Cloudflare lists sanctuary's connector, so this Mac's stopped"; } ;;
           no) connect ;;
-          unknown) [ "$(code https://vault.ouro.bot/alive)" != 530 ] || connect ;;
+          unknown) if runs ouro-vault-tunnel || [ "$(code https://vault.ouro.bot/alive)" = 530 ]; then connect; fi ;;
         esac
         ;;
       ouroboros-host*)
@@ -249,13 +249,15 @@ SQL
     late="${split:+$(at "$to" late "$split")}"
     back() {
       # The move worked if the new side serves, or if it can't be asked but vault.ouro.bot answers with the old side stopped.
-      local is
+      local is newest=newest
       is="$(at "$to" state || echo unreachable)"
       if [[ "$is" = serves* || "$is $(at "$from" state)" = "unreachable idle"* ]] && [ "$(code https://vault.ouro.bot/alive)" = 200 ]; then
         echo "lost touch with $to, but it serves vault.ouro.bot" >&2; return
       fi
       at "$to" idle || true
-      if at "$from" resume newest; then echo "the move failed, so $from still serves vault.ouro.bot" >&2
+      # Offline, this Mac can't know whether the new side serves, so the old mark stays and the 5-minute job settles it.
+      [ "$(code https://vault.ouro.bot/alive)" != 000 ] || newest=
+      if at "$from" resume $newest; then echo "the move failed, and $from is running again. Run $0 status to see which side serves" >&2
       else echo "the move failed, and vault.ouro.bot doesn't answer. Once both sides can be reached, run $0 status" >&2; fi
     }
     trap back EXIT
@@ -279,10 +281,10 @@ SQL
     if [ "$far" != unreachable ]; then
       split="$(parted)"
       late="${split:+$(at "$(other "$newest")" late "$split")}"
-      [ -z "$late" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$late"; exit 1; }
+      [ -z "$late" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$late"; }
     fi
     case "$newest $near $far" in
-      "ouroboros-host serves idle" | "sanctuary idle serves") ;;
+      "ouroboros-host serves idle" | "sanctuary idle serves") [ -z "${late:-}" ] || exit 1 ;;
       "sanctuary "*" idle" | "sanctuary "*" partial") die "sanctuary's vault went live last but isn't serving. $(choose)" ;;
       *) die "not as it should be: $0 tick settles it, or says what to run" ;;
     esac
