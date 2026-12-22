@@ -117,7 +117,7 @@ set_aside() {
   touch "$log" "$settled" && old="$( (cat "$log" && echo "$old") | sort -u)" || die "can't read $log"
   old="$({ echo "$new"; cat "$settled"; } | awk 'NR == FNR { known[$0]; next } $0 != "" && !($0 in known)' - <(echo "$old"))" ||
     die "can't compare the two sides"
-  if [ -n "$old" ]; then { echo "$old" | tee "$log.new" && mv "$log.new" "$log"; } || die "can't write $log"; fi
+  { printf '%s' "${old:+$old$'\n'}" | tee "$log.$$" && mv "$log.$$" "$log"; } || die "can't write $log"
 }
 # With `newest`, writes down that this side goes live before anybody can reach it, so no side ever serves unmarked.
 # If nobody can then reach it, the old mark comes back: the other side may be serving.
@@ -294,7 +294,7 @@ SQL
     [ -n "${2:-}" ] || { echo "say what you chose and why: vault.sh settle \"...\"" >&2; exit 2; }
     shown="$ROOT/backups/shown"
     [ -s "$shown" ] || die "nothing to settle: $0 status hasn't shown any entries since the last time"
-    { echo "# $(date -u +%FT%TZ) ${2//$'\n'/ }"; cat "$shown"; } >> "$ROOT/backups/settled.log"
+    { echo "# $(date -u +%FT%TZ) ${2//$'\n'/ }"; cat "$shown"; } >> "$ROOT/backups/settled.log" || die "not settled: can't write $ROOT/backups/settled.log"
     echo "settled, and recorded in $ROOT/backups/settled.log:"; cat "$shown"; rm "$shown"
     ;;
   status)
