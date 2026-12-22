@@ -3,7 +3,7 @@
   "info": {
     "title": "Ouro Work hosted API",
     "version": "1.0.0",
-    "description": "HTTP surface of the hosted work substrate (mail-control, trip-control, and the health body of the retired Azure mail-ingress). Every body schema is a $defs entry of work-protocol.v1.schema.json, the single source of truth shared by the TypeScript package and the Rust crate."
+    "description": "HTTP surface of the hosted work substrate (mail-control, trip-control, and the health body of the retired mail-ingress). Every body schema is a $defs entry of work-protocol.v1.schema.json, the single source of truth shared by the TypeScript package and the Rust crate."
   },
   "servers": [{ "url": "https://example.invalid", "description": "Placeholder; each service is deployed per environment." }],
   "components": {
@@ -73,29 +73,6 @@
             "description": "Rotated.",
             "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/MailboxEnsureResponse" } } }
           },
-          "default": { "$ref": "#/components/responses/Error" }
-        }
-      }
-    },
-    "/v1/outbound/events/azure-communication-services": {
-      "post": {
-        "operationId": "recordOutboundDeliveryEvents",
-        "summary": "Event Grid webhook for outbound delivery reports; also answers the subscription validation handshake.",
-        "security": [{ "adminBearer": [] }],
-        "requestBody": {
-          "required": true,
-          "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridRequest" } } }
-        },
-        "responses": {
-          "200": {
-            "description": "Subscription validation handshake.",
-            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridResponse" } } }
-          },
-          "202": {
-            "description": "Delivery reports accepted.",
-            "content": { "application/json": { "schema": { "$ref": "work-protocol.v1.schema.json#/$defs/AcsEventGridResponse" } } }
-          },
-          "503": { "$ref": "#/components/responses/Error" },
           "default": { "$ref": "#/components/responses/Error" }
         }
       }

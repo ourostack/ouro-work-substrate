@@ -1,5 +1,5 @@
 import type { MailroomRegistry } from "@ouro.bot/work-protocol"
-import { PreconditionFailedError, jsonBlob, readJsonBlob, type BlobContainer } from "./azure"
+import { PreconditionFailedError, jsonBlob, readJsonBlob, type BlobContainer } from "./blobs"
 
 // The public mail registry: mailboxes, source grants and their public keys. Mail control writes it; inbound mail
 // reads it fresh on every message, so a rotated key takes effect for the next message.

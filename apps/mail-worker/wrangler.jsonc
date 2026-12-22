@@ -25,7 +25,6 @@
   ],
   "vars": {
     "MAIL_DOMAIN": "ouro.bot",
-    "MAIL_STORAGE_BACKEND": "r2",
     "MAIL_CONTAINER": "ouro-mailroom",
     "MAIL_REGISTRY_BLOB": "registry/mailroom.json"
   }

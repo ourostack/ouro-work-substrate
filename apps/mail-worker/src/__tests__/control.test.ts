@@ -7,14 +7,12 @@ const DOMAIN = "ouro.example.test"
 
 function setup(overrides: Partial<ControlOptions> = {}) {
   const blobs = new MemoryBlobs()
-  const senderUsernames = { ensure: vi.fn(async () => undefined) }
   const options: ControlOptions = {
     registry: new RegistryStore(blobs, "registry/mailroom.json", DOMAIN),
     blobs,
     adminToken: "secret-token",
     domain: DOMAIN,
-    storage: { azureAccountUrl: "https://acct.blob.core.windows.net", container: "mailroom", registryBlob: "registry/mailroom.json" },
-    senderUsernames,
+    storage: { bucket: "ouro-mailroom", registryBlob: "registry/mailroom.json" },
     ...overrides,
   }
   const call = async (method: string, path: string, body?: unknown, token = "secret-token") => {
@@ -25,29 +23,26 @@ function setup(overrides: Partial<ControlOptions> = {}) {
     }), options)
     return { status: response.status, body: await response.json() as Record<string, any> }
   }
-  return { blobs, senderUsernames, options, call }
+  return { blobs, options, call }
 }
 
 describe("handleControlRequest", () => {
-  it("routes Event Grid delivery reports without a token", async () => {
-    const { call } = setup()
-    const handshake = [{ eventType: "Microsoft.EventGrid.SubscriptionValidationEvent", data: { validationCode: "code-1" } }]
-    expect(await call("POST", "/v1/outbound/events/azure-communication-services", handshake, "")).toEqual({
-      status: 200,
-      body: { validationResponse: "code-1" },
-    })
+  it("no longer takes the retired Azure delivery reports, which needed no token", async () => {
+    const { call, blobs } = setup()
+    expect((await call("POST", "/v1/outbound/events/azure-communication-services", [], "")).status).toBe(404)
+    expect(blobs.names()).toEqual([])
   })
 
   it("answers health with the registry's counts, without a token", async () => {
     const { call } = setup()
     expect(await call("GET", "/health", undefined, "")).toEqual({
       status: 200,
-      body: { ok: true, service: "ouro-mail", domain: DOMAIN, storage: "azure-blob", mailboxes: 0, sourceGrants: 0, revision: expect.any(String) },
+      body: { ok: true, service: "ouro-mail", domain: DOMAIN, storage: "cloudflare-r2", mailboxes: 0, sourceGrants: 0, revision: expect.any(String) },
     })
   })
 
   it("sets up a mailbox once, returning new private keys only the first time", async () => {
-    const { call, senderUsernames } = setup()
+    const { call } = setup()
     const first = await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
     expect(first.status).toBe(200)
     expect(first.body).toMatchObject({
@@ -56,18 +51,17 @@ describe("handleControlRequest", () => {
       addedMailbox: true,
       addedSourceGrant: false,
       mailbox: { canonicalAddress: `ada@${DOMAIN}` },
-      publicRegistry: { kind: "azure-blob", azureAccountUrl: "https://acct.blob.core.windows.net", container: "mailroom", blob: "registry/mailroom.json", domain: DOMAIN },
-      blobStore: { kind: "azure-blob", container: "mailroom" },
+      publicRegistry: { kind: "cloudflare-r2", bucket: "ouro-mailroom", blob: "registry/mailroom.json", domain: DOMAIN },
+      blobStore: { kind: "cloudflare-r2", bucket: "ouro-mailroom" },
     })
     expect(Object.keys(first.body.generatedPrivateKeys)).toHaveLength(1)
     expect(first.body).not.toHaveProperty("sourceGrant")
-    expect(senderUsernames.ensure).toHaveBeenCalledWith("ada")
     const second = await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
     expect(second.body).toMatchObject({ addedMailbox: false, generatedPrivateKeys: {} })
   })
 
   it("adds a delegated source grant, defaulting the source to hey", async () => {
-    const { call } = setup({ senderUsernames: undefined })
+    const { call } = setup()
     const result = await call("POST", "/v1/mailboxes/ensure", { agentId: "ada", ownerEmail: " Owner@Example.Test ", sourceTag: "work" })
     expect(result.body).toMatchObject({ addedSourceGrant: true, sourceGrant: { ownerEmail: "owner@example.test", source: "hey" } })
     expect(result.body.sourceAlias).toMatch(/@ouro\.example\.test$/)
@@ -115,10 +109,10 @@ describe("handleControlRequest", () => {
   })
 
   it("reports a failure it did not expect with a 500", async () => {
-    const { call, senderUsernames } = setup()
-    senderUsernames.ensure.mockRejectedValueOnce(new Error("ACS down"))
-    expect(await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })).toEqual({ status: 500, body: { ok: false, error: "ACS down" } })
-    senderUsernames.ensure.mockRejectedValueOnce("plain")
+    const { call, blobs } = setup()
+    const put = vi.spyOn(blobs, "put").mockRejectedValueOnce(new Error("R2 down"))
+    expect(await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })).toEqual({ status: 500, body: { ok: false, error: "R2 down" } })
+    put.mockRejectedValueOnce("plain")
     expect((await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })).body.error).toBe("plain")
   })
 
@@ -156,7 +150,7 @@ describe("handleControlRequest", () => {
   })
 
   it("reports cloudflare-r2 descriptors and serves authenticated blob list/get/put routes", async () => {
-    const { call, options } = setup({ storage: { kind: "cloudflare-r2", bucket: "ouro-mailroom", registryBlob: "registry/mailroom.json" } })
+    const { call, options } = setup()
     expect((await call("GET", "/health", undefined, "")).body.storage).toBe("cloudflare-r2")
     const ensured = await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
     expect(ensured.body.publicRegistry).toMatchObject({ kind: "cloudflare-r2", bucket: "ouro-mailroom", blob: "registry/mailroom.json", domain: DOMAIN })

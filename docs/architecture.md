@@ -98,6 +98,6 @@ The hosted pieces scale independently:
 
 - The mail Worker scales with Cloudflare: each inbound message and each control request is its own invocation, and Cloudflare's MX takes the SMTP load.
 - Vault Control scales modestly because account creation is rare and sensitive.
-- Blob Storage is the durable mailbox store and public registry backing store.
+- R2 is the durable mailbox store and public registry backing store.
 
 This gives the system room to grow from one beloved agent to many agents without inventing a separate onboarding or storage model later.

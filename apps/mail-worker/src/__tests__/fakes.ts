@@ -1,4 +1,4 @@
-import { PreconditionFailedError, type BlobContainer } from "../azure"
+import { PreconditionFailedError, type BlobContainer } from "../blobs"
 
 /** An in-memory Blob container with ETags, enough to exercise conditional writes. */
 export class MemoryBlobs implements BlobContainer {

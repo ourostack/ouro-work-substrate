@@ -1,4 +1,4 @@
-// Cloudflare Worker + R2 deployment for Trip Control (replaces Azure Container App + Azure Blob).
+// Cloudflare Worker + R2 deployment for Trip Control.
 // Secret (set with `wrangler secret put`): TRIP_CONTROL_ADMIN_TOKEN.
 {
   "name": "ouro-trip-control",

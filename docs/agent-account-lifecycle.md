@@ -29,7 +29,7 @@ For each agent, the stable desired state is:
 - Native mailbox: `<agent>@ouro.bot`.
 - Mail private keys: stored only in the owning agent vault.
 - Optional delegated aliases: source grants with owner/source provenance.
-- Mail store: local file store in development, Azure Blob Storage in hosted production.
+- Mail store: local file store in development, Cloudflare R2 (`ouro-mailroom`) in production.
 
 For Slugger right now:
 

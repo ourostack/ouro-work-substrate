@@ -6,7 +6,7 @@ import { createServer } from "node:http";
 import { parseArgs } from "node:util";
 import control from "../../apps/mail-worker/dist/control.js";
 import registry from "../../apps/mail-worker/dist/registry.js";
-import azure from "../../apps/mail-worker/dist/azure.js";
+import blobsModule from "../../apps/mail-worker/dist/blobs.js";
 
 const { values } = parseArgs({
   options: {
@@ -29,7 +29,7 @@ const blobs = {
   async put(_name: string, body: string, conditions: { ifMatch?: string; ifNoneMatch?: string } = {}) {
     const current = existsSync(store) ? `"${writes}"` : null;
     if ((conditions.ifMatch && conditions.ifMatch !== current) || (conditions.ifNoneMatch === "*" && current)) {
-      throw new azure.PreconditionFailedError("registry changed");
+      throw new blobsModule.PreconditionFailedError("registry changed");
     }
     writeFileSync(store, body);
     writes += 1;
@@ -39,7 +39,7 @@ const options = {
   registry: new registry.RegistryStore(blobs, "registry/mailroom.json", domain),
   adminToken: readFileSync(tokenFile, "utf-8").trim(),
   domain,
-  storage: { azureAccountUrl: "http://127.0.0.1/local", container: "mailroom", registryBlob: "registry/mailroom.json" },
+  storage: { bucket: "mailroom", registryBlob: "registry/mailroom.json" },
 };
 
 createServer(async (incoming, outgoing) => {

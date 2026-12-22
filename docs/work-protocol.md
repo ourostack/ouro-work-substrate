@@ -6,7 +6,7 @@ and is implemented twice (TypeScript and Rust) against the same files.
 | File | What it is |
 | --- | --- |
 | `packages/work-protocol/schemas/work-protocol.v1.schema.json` | JSON Schema (2020-12). Every wire type is a `$defs` entry. |
-| `packages/work-protocol/schemas/work-api.v1.openapi.json` | The HTTP surface of mail-control, trip-control and the retired mail-ingress health body and the ACS event hook. It references the schema. |
+| `packages/work-protocol/schemas/work-api.v1.openapi.json` | The HTTP surface of mail-control, trip-control and the retired mail-ingress health body. It references the schema. |
 | `packages/work-protocol/fixtures/golden.v1.json` | Synthetic payloads: `valid` ones must validate (and round-trip through the Rust serde types unchanged); `invalid` ones must be rejected. |
 | `packages/work-protocol/fixtures/behavior.v1.json` | Cross-language behavior vectors: RSA-OAEP sealed payloads, auth-failure quarantine ordering, address normalization, threading headers. |
 | `crates/ouro-work-protocol` | Rust serde types and behavioral helpers. |

@@ -12,7 +12,7 @@ import {
   type PrivateMailEnvelope,
   type StoredMailMessage,
 } from "@ouro.bot/work-protocol"
-import { jsonBlob, readJsonBlob, type BlobContainer } from "./azure"
+import { jsonBlob, readJsonBlob, type BlobContainer } from "./blobs"
 import { logEvent } from "./log"
 
 // Inbound mail: Cloudflare Email Routing hands each message to the Worker once per recipient. The Worker encrypts the

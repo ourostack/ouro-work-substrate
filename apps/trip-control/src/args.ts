@@ -3,10 +3,7 @@
 // auditable in the deploy spec).
 
 export interface TripControlArgs {
-  storePath?: string
-  azureAccountUrl?: string
-  azureManagedIdentityClientId?: string
-  registryContainer: string
+  storePath: string
   adminToken?: string
   adminTokenFile?: string
   host: string
@@ -21,7 +18,6 @@ const DEFAULTS = {
   port: 8080,
   rateLimitWindowMs: 60_000,
   rateLimitMax: 60,
-  registryContainer: "trips",
 }
 
 function readFlag(args: string[], name: string): string | undefined {
@@ -45,11 +41,7 @@ function parseIntegerFlag(value: string | undefined, fallback: number, name: str
 
 export function parseTripControlArgs(args: string[] = process.argv.slice(2)): TripControlArgs {
   const storePath = readFlag(args, "--store")
-  const azureAccountUrl = readFlag(args, "--azure-account-url")
-  const azureManagedIdentityClientId = readFlag(args, "--azure-managed-identity-client-id")
-  if (!storePath && !azureAccountUrl) {
-    throw new Error("either --store <path> (local file-backed) or --azure-account-url <url> (Azure-blob backed) is required")
-  }
+  if (!storePath) throw new Error("--store <path> is required")
   const adminToken = readFlag(args, "--admin-token")
   const adminTokenFile = readFlag(args, "--admin-token-file")
   const allowUnauthenticatedLocal = hasFlag(args, "--allow-unauthenticated-local")
@@ -58,10 +50,7 @@ export function parseTripControlArgs(args: string[] = process.argv.slice(2)): Tr
   }
 
   return {
-    ...(storePath ? { storePath } : {}),
-    ...(azureAccountUrl ? { azureAccountUrl } : {}),
-    ...(azureManagedIdentityClientId ? { azureManagedIdentityClientId } : {}),
-    registryContainer: readFlag(args, "--registry-container") ?? DEFAULTS.registryContainer,
+    storePath,
     ...(adminToken ? { adminToken } : {}),
     ...(adminTokenFile ? { adminTokenFile } : {}),
     host: readFlag(args, "--host") ?? DEFAULTS.host,

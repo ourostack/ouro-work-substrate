@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
-import { PreconditionFailedError } from "../azure"
-import { dualReadBlobContainer, r2BlobContainer, type R2BucketLike, type R2PutOptionsLike } from "../r2"
-import { MemoryBlobs } from "./fakes"
+import { PreconditionFailedError } from "../blobs"
+import { r2BlobContainer, type R2BucketLike, type R2PutOptionsLike } from "../r2"
 
 class MemoryR2Bucket implements R2BucketLike {
   private readonly items = new Map<string, { value: string; etag: string }>()
@@ -75,34 +74,5 @@ describe("r2BlobContainer", () => {
     const listCalls = vi.spyOn(bucket, "list")
     expect(await blobs.list("a/", 1)).toEqual(["a/1.json"])
     expect(listCalls).toHaveBeenCalledTimes(1)
-  })
-})
-
-describe("dualReadBlobContainer", () => {
-  it("reads primary first, falls back with null etag, writes to primary, and merges list", async () => {
-    const primary = new MemoryBlobs()
-    const fallback = new MemoryBlobs()
-    await fallback.put("legacy.json", '{"from":"azure"}')
-    await fallback.put("shared.json", '{"from":"azure"}')
-    await primary.put("shared.json", '{"from":"r2"}')
-    await primary.put("new.json", '{"from":"r2"}')
-
-    const dual = dualReadBlobContainer({ primary, fallback })
-
-    expect(await dual.get("absent.json")).toBeNull()
-    const legacy = await dual.get("legacy.json")
-    expect(legacy?.etag).toBeNull()
-    expect(new TextDecoder().decode(legacy!.body)).toBe('{"from":"azure"}')
-
-    const shared = await dual.get("shared.json")
-    expect(shared?.etag).toBeTruthy()
-    expect(new TextDecoder().decode(shared!.body)).toBe('{"from":"r2"}')
-
-    await dual.put("written.json", '{"ok":true}')
-    expect(await primary.get("written.json")).not.toBeNull()
-    expect(await fallback.get("written.json")).toBeNull()
-
-    expect(await dual.list("")).toEqual(["legacy.json", "new.json", "shared.json", "written.json"])
-    expect(await dual.list("", 2)).toEqual(["legacy.json", "new.json"])
   })
 })
