@@ -34,6 +34,8 @@ A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?ap
 
 An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id seen in the last 14 days is a duplicate: 202, not stored again.
 
+App Store Connect webhooks are never made by hand. `.github/workflows/appstore-hooks.yml` runs `scripts/appstore-hooks.ts` daily, which gives every app on the team a webhook for each agent in its `AGENTS` list. A new webhook is followed by one `appStoreVersionState` event per platform with the state now, because Apple sends only later changes. To add an agent, register it (above), add it to `AGENTS`, and set `senses.events` in its `agent.json`.
+
 ### Pull
 
 `GET /v1/events/:agent?after=<seq>&wait=<0..50>` with `Authorization: Bearer <pull token>`. It deletes events with `seq <= after` (the acknowledgement), then answers

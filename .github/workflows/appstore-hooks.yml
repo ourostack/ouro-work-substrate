@@ -1,0 +1,36 @@
+name: App Store hooks
+# Every app on our App Store Connect team tells every agent when its state changes (docs/event-relay.md).
+# On 2026-12-21 Anyhoo went live 17 minutes before its webhook was made by hand, and no agent heard;
+# three other apps had none. This makes the missing ones. Run it by hand after adding an app or an agent.
+on:
+  schedule:
+    - cron: "17 9 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["scripts/appstore-hooks.ts", ".github/workflows/appstore-hooks.yml"]
+concurrency:
+  group: appstore-hooks
+permissions:
+  contents: read
+jobs:
+  wire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Make the missing webhooks
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+          APPSTORE_HOOK_SECRET: ${{ secrets.APPSTORE_HOOK_SECRET }}
+          EVENTS_ADMIN_TOKEN: ${{ secrets.EVENTS_ADMIN_TOKEN }}
+        run: |
+          node --input-type=module -e '
+            const { wireHooks } = await import("./scripts/appstore-hooks.ts")
+            const { apps, wired } = await wireHooks(process.env)
+            console.log(`${apps} apps, ${wired} webhooks newly set up`)'
