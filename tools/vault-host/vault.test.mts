@@ -160,9 +160,33 @@ vault("a Mac that comes back stops serving, and what was written there meanwhile
   w.sql("near", "INSERT INTO ciphers VALUES ('later', now() AT TIME ZONE 'utc' + interval '1 hour')")
   w.ok("near", "tick")
   assert.equal(fs.existsSync(ok), false, "red again at once for an entry nobody has settled")
+  assert.match(w.run("near", "settle", "unseen").stderr, /nothing to settle/, "status hasn't shown it")
+  assert.match(w.run("near", "status").stdout, /^later\|/m)
   w.ok("near", "settle", "a test too")
   nextSecond(w)
   w.ok("near", "to", "ouroboros-host")
+})
+
+vault("a second outage doesn't put a set-aside entry out of sight", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "copy")
+  w.clear("near/run/ouro-vault-tunnel")
+  w.ok("far", "serve")
+  w.sql("near", "INSERT INTO ciphers VALUES ('late', now() AT TIME ZONE 'utc' + interval '1 hour')")
+  w.ok("near", "tick")
+  nextSecond(w)
+  w.ok("near", "copy")
+  w.set("far/unreachable")
+  w.clear("far/run/ouro-vault-tunnel")
+  w.ok("near", "serve") // takes sanctuary's copy, so the entry goes with the old database
+  assert.equal(w.entries("near"), "a")
+  w.clear("far/unreachable")
+  w.ok("near", "tick")
+  assert.equal(fs.existsSync(`${w.env.HOME}/ouro-vault-stack/backups/nothing-set-aside`), false)
+  assert.match(w.run("near", "status").stdout, /^late\|/m)
+  w.ok("near", "settle", "a test")
+  w.ok("near", "status")
 })
 
 vault("a check that can't read a side never says nothing is set aside", () => {

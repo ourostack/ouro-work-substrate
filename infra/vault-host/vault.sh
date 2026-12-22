@@ -105,17 +105,19 @@ choose() {
   echo "Entries last changed $("$0" last) on ouroboros-host ($near) and $(at sanctuary last) on sanctuary ($far). Run serve on the side with the later one: $0 serve here, or $FAR/vault.sh serve on sanctuary, which needs this Mac's stopped first ($0 idle)"
 }
 # After look, with both sides reachable: entries written on the older side since the two databases parted (the later of
-# the times their copies were taken) that the newest doesn't have as they are, and that no agent has settled yet.
+# the times their copies were taken) that the newest doesn't have as they are, and that no agent has settled yet. Each
+# one found is kept in set-aside.log, so a later move can't put it out of sight.
 set_aside() {
-  local here there split old new
+  local here there split old="" new log="$ROOT/backups/set-aside.log" settled="$ROOT/backups/settled.log"
   here="$("$0" taken)" || die "can't tell when this side's copy was taken"
   there="$(at sanctuary taken)" || die "can't tell when sanctuary's copy was taken"
   split="$(printf '%s\n' "$here" "$there" | sort | tail -1)"
-  [ -n "$split" ] || return 0
-  old="$(at "$(other "$newest")" late "$split")" || die "can't list what was written on $(other "$newest")"
-  new="$(at "$newest" late "$split")" || die "can't list what was written on $newest"
-  { echo "$new"; [ ! -e "$ROOT/backups/settled.log" ] || cat "$ROOT/backups/settled.log"; } |
-    awk 'NR == FNR { known[$0]; next } $0 != "" && !($0 in known)' - <(echo "$old") || die "can't compare the two sides"
+  if [ -n "$split" ]; then old="$(at "$(other "$newest")" late "$split")" || die "can't list what was written on $(other "$newest")"; fi
+  new="$(at "$newest" late 19700101000000)" || die "can't list what $newest has"
+  touch "$log" "$settled" && old="$( (cat "$log" && echo "$old") | sort -u)" || die "can't read $log"
+  old="$({ echo "$new"; cat "$settled"; } | awk 'NR == FNR { known[$0]; next } $0 != "" && !($0 in known)' - <(echo "$old"))" ||
+    die "can't compare the two sides"
+  if [ -n "$old" ]; then { echo "$old" | tee "$log.new" && mv "$log.new" "$log"; } || die "can't write $log"; fi
 }
 # With `newest`, writes down that this side goes live before anybody can reach it, so no side ever serves unmarked.
 # If nobody can then reach it, the old mark comes back: the other side may be serving.
@@ -265,7 +267,7 @@ SQL
       *) die "not moved: ouroboros-host $near, sanctuary $far. $0 status says what to do; then run this again" ;;
     esac
     list="$(set_aside)"
-    [ -z "$list" ] || die "not moved: $to has entries that $from lacks, and the move would put them out of sight. $0 status lists them; settle them first"
+    [ -z "$list" ] || die "not moved: $to has entries that $from lacks, and the move would leave them behind. $0 status lists them; settle them first"
     back() {
       # The move worked if the new side serves, or if it can't be asked but vault.ouro.bot answers with the old side stopped.
       local is newest=newest
@@ -287,15 +289,13 @@ SQL
     at "$to" serve "$stamp"
     trap - EXIT
     ;;
-  settle) # what you chose: records it beside the entries it covers, and stops listing them
+  settle) # what you chose, for the entries `status` last showed and no others
     [ "$ME" = ouroboros-host ] || { echo "run this on ouroboros-host" >&2; exit 2; }
     [ -n "${2:-}" ] || { echo "say what you chose and why: vault.sh settle \"...\"" >&2; exit 2; }
-    look
-    [ "$far" != unreachable ] || die "sanctuary can't be reached, so there is nothing to compare with"
-    list="$(set_aside)"
-    [ -n "$list" ] || { echo "nothing is set aside"; exit 0; }
-    printf '# %s %s\n%s\n' "$(date -u +%FT%TZ)" "${2//$'\n'/ }" "$list" >> "$ROOT/backups/settled.log"
-    echo "settled: $(grep -c . <<< "$list") entries, recorded in $ROOT/backups/settled.log. They stay in the old database"
+    shown="$ROOT/backups/shown"
+    [ -s "$shown" ] || die "nothing to settle: $0 status hasn't shown any entries since the last time"
+    { echo "# $(date -u +%FT%TZ) ${2//$'\n'/ }"; cat "$shown"; } >> "$ROOT/backups/settled.log"
+    echo "settled, and recorded in $ROOT/backups/settled.log:"; cat "$shown"; rm "$shown"
     ;;
   status)
     [ "$ME" = ouroboros-host ] || { echo "$ME: $("$0" state), vault.ouro.bot answers $(code https://vault.ouro.bot/alive)"; exit 0; }
@@ -309,7 +309,8 @@ SQL
     list=
     if [ "$far" != unreachable ]; then
       list="$(set_aside)"
-      [ -z "$list" ] || { echo "written on $(other "$newest") after the two parted, so missing on $newest (entry id, time):"; echo "$list"
+      printf '%s' "${list:+$list$'\n'}" > "$ROOT/backups/shown"
+      [ -z "$list" ] || { echo "set aside: written on the older side after the two parted, so missing on $newest (entry id, time):"; echo "$list"
         echo "Add the ones worth keeping to the vault that serves, then run $0 settle \"what you chose\""; }
     fi
     case "$newest $near $far" in
