@@ -99,15 +99,26 @@ DO $$ BEGIN
 END $$;
 SQL
 }
+# What to run when only a person or agent can tell which vault to keep.
+choose() {
+  echo "Entries last changed $("$0" last) on ouroboros-host ($near) and $(at sanctuary last) on sanctuary ($far). Run serve on the side with the later one: $0 serve here, or $FAR/vault.sh serve on sanctuary, which needs this Mac's stopped first ($0 idle)"
+}
 # When the two databases parted: the later of the times their copies were taken.
 parted() { printf '%s\n' "$("$0" taken)" "$(at sanctuary taken)" | sort | tail -1; }
 # With `newest`, writes down that this side goes live before anybody can reach it, so no side ever serves unmarked.
+# If nobody can then reach it, the old mark comes back: the other side may be serving.
 start() {
+  local before
   docker start ouro-vaultwarden >/dev/null || return 1
   answers http://127.0.0.1:8222/alive 60 || die "Vaultwarden doesn't answer on $ME; see docker logs ouro-vaultwarden"
-  [ -z "${1:-}" ] || mark || return 1
-  docker start ouro-vault-tunnel >/dev/null || return 1
-  answers https://vault.ouro.bot/alive 60 || die "vault.ouro.bot doesn't answer through $ME's connector; see docker logs ouro-vault-tunnel"
+  if [ -n "${1:-}" ]; then
+    before="$(sql postgres <<< "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'vaultwarden'")" || return 1
+    mark || return 1
+  fi
+  if ! docker start ouro-vault-tunnel >/dev/null || ! answers https://vault.ouro.bot/alive 60; then
+    [ -z "${1:-}" ] || sql postgres <<< "COMMENT ON DATABASE vaultwarden IS '$before'"
+    die "vault.ouro.bot doesn't answer through $ME's connector; see docker logs ouro-vault-tunnel"
+  fi
 }
 
 case "${1:-status}" in
@@ -149,12 +160,7 @@ SQL
       die "nothing to serve: $ME has no vault with users in it and no copy of one"
     "$0" idle
     if [ -n "${2:-}" ]; then swap "copy_$2"; else swap newer; fi
-    before="$(sql postgres <<< "SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'vaultwarden'")"
-    if ! (start newest); then
-      "$0" idle
-      sql postgres <<< "COMMENT ON DATABASE vaultwarden IS '$before'"
-      die "$ME doesn't serve; nothing was left running"
-    fi
+    (start newest) || { "$0" idle; die "$ME doesn't serve; nothing was left running"; }
     taken="$("$0" taken)"
     echo "$ME serves vault.ouro.bot${taken:+, from the copy taken $taken UTC}"
     ;;
@@ -174,6 +180,7 @@ SQL
     echo "$is $live"
     ;;
   taken) sql postgres <<< "SELECT split_part(shobj_description(oid, 'pg_database'), ' ', 2) FROM pg_database WHERE datname = 'vaultwarden'" ;;
+  last) ! has_users || sql vaultwarden <<< "SELECT max(updated_at) FROM ciphers" ;; # when an entry here last changed
   late) # stamp: entries written here since then
     stamp_ok "${2:-}"
     ! has_users || sql vaultwarden <<< "SELECT uuid, updated_at FROM ciphers WHERE updated_at >= to_timestamp('$2', 'YYYYMMDDHH24MISS')::timestamp ORDER BY 2"
@@ -192,11 +199,12 @@ SQL
     ! moving || { say "a move is running, so nothing was changed"; exit 0; }
     case "$newest $far" in
       "sanctuary serves") [ "$near" = idle ] || { "$0" idle; say "sanctuary serves the newest vault, so this Mac stopped serving"; } ;;
-      sanctuary*) die "$(say "sanctuary's vault went live last but isn't serving, so nothing was started. Run $FAR/vault.sh serve there; if its vault is lost, run $0 serve here")" ;;
+      sanctuary*) die "$(say "sanctuary's vault went live last but isn't serving, so nothing was changed. $(choose)")" ;;
       "ouroboros-host unreachable")
         # Only Cloudflare can say whether sanctuary serves. 530 is its answer when no connector runs at all.
         connect() {
-          runs ouro-vault-tunnel || { docker start ouro-vault-tunnel >/dev/null; say "WARNING: started the connector without reaching sanctuary; if sanctuary served while this Mac was off, it has newer writes"; }
+          runs ouro-vault-tunnel || docker start ouro-vault-tunnel >/dev/null
+          say "WARNING: this Mac serves and sanctuary can't be asked. If sanctuary served while this Mac was off, it has newer writes, and it wins when it returns unless you run $0 serve"
         }
         case "$(sanctuary_connected)" in
           yes) ! runs ouro-vault-tunnel || { docker stop ouro-vault-tunnel >/dev/null; say "Cloudflare lists sanctuary's connector, so this Mac's stopped"; } ;;
@@ -235,7 +243,7 @@ SQL
     case "$to $newest $near $far" in
       "sanctuary sanctuary idle serves" | "ouroboros-host ouroboros-host serves idle") echo "$to already serves vault.ouro.bot"; exit 0 ;;
       "sanctuary ouroboros-host serves idle" | "ouroboros-host sanctuary idle serves") ;;
-      *) die "not moved: ouroboros-host $near, sanctuary $far. If both can be reached, $0 tick settles it; then run this again" ;;
+      *) die "not moved: ouroboros-host $near, sanctuary $far. $0 status says what to do; then run this again" ;;
     esac
     split="$(parted)"
     late="${split:+$(at "$to" late "$split")}"
@@ -248,7 +256,7 @@ SQL
       fi
       at "$to" idle || true
       if at "$from" resume newest; then echo "the move failed, so $from still serves vault.ouro.bot" >&2
-      else echo "the move failed, and $from doesn't serve. Run vault.sh resume newest there" >&2; fi
+      else echo "the move failed, and vault.ouro.bot doesn't answer. Once both sides can be reached, run $0 status" >&2; fi
     }
     trap back EXIT
     # From here until the other side answers, nobody can write, so nothing is left behind.
@@ -275,6 +283,7 @@ SQL
     fi
     case "$newest $near $far" in
       "ouroboros-host serves idle" | "sanctuary idle serves") ;;
+      "sanctuary "*" idle" | "sanctuary "*" partial") die "sanctuary's vault went live last but isn't serving. $(choose)" ;;
       *) die "not as it should be: $0 tick settles it, or says what to run" ;;
     esac
     ;;

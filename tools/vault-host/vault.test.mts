@@ -17,7 +17,8 @@ const stubs: Record<string, string> = {
   sleep: "exit 0",
   rsync: `[ ! -e $W/kill ] || kill -9 $PPID; [ ! -e $W/far/unreachable ]`,
   pgrep: "[ -e $W/moving ]",
-  curl: `up() { [ -e $W/$1/run/ouro-vault-tunnel ]; }
+  curl: `[ ! -e $W/$SIDE/offline ] || case "$*" in *127.0.0.1*) ;; *) printf 000; exit 0 ;; esac
+    up() { [ -e $W/$1/run/ouro-vault-tunnel ]; }
     case "$*" in
       *127.0.0.1*) [ -e $W/$SIDE/run/ouro-vaultwarden ] && printf 200 || printf 000 ;;
       *) if ! up near && ! up far; then printf 530
@@ -30,6 +31,7 @@ const stubs: Record<string, string> = {
   ssh: `[ ! -e $W/far/unreachable ] || exit 255
     while [ "$1" != sanctuary ]; do shift; done; shift 2
     [ ! -e $W/ssh-loses-$1 ] || exit 255
+    [ ! -e $W/offline-after-$1 ] || { SIDE=far ${script} "$@"; touch $W/far/unreachable $W/near/offline; exit 255; }
     [ ! -e $W/ssh-drops-after-$1 ] || { SIDE=far ${script} "$@"; touch $W/far/unreachable; exit 255; }
     export SIDE=far; exec ${script} "$@"`,
   docker: `D=$W/$SIDE verb=$1; shift
@@ -202,7 +204,7 @@ vault("a move killed or cut off part-way is put right by the 5-minute job", () =
   assert.notEqual(w.run("near", "to", "ouroboros-host").status, 0)
   for (const verb of ["dump", "resume"]) w.clear(`ssh-loses-${verb}`)
   assert.equal(w.serving(), "nobody")
-  assert.match(w.run("near", "tick").stderr, /isn't serving, so nothing was started/)
+  assert.match(w.run("near", "tick").stderr, /isn't serving, so nothing was changed/)
   assert.equal(w.serving(), "nobody", "only a person or agent starts sanctuary's vault")
   w.ok("far", "resume", "newest")
   assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
@@ -306,6 +308,18 @@ vault("serve on a Mac that already serves makes its vault count as the newest", 
   assert.deepEqual([w.serving(), w.entries("near")], ["near", "a b"])
 })
 
+vault("a Mac that loses its network during a move doesn't win when it's back", () => {
+  const w = world()
+  w.write("near", "a")
+  w.set("offline-after-serve")
+  assert.match(w.run("near", "to", "sanctuary").stderr, /Once both sides can be reached/)
+  w.write("far", "b")
+  w.clear("near/offline")
+  w.clear("far/unreachable")
+  w.ok("near", "tick")
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
+})
+
 vault("a side that dies while it starts never serves without a mark", () => {
   const w = world()
   w.write("near", "a")
@@ -326,7 +340,7 @@ vault("a side that dies while it starts never serves without a mark", () => {
   v.set("far/dies-at-ouro-vault-tunnel")
   assert.notEqual(v.run("far", "serve").status, 0)
   v.clear("far/dies-at-ouro-vault-tunnel")
-  assert.match(v.run("near", "tick").stderr, /serve there/)
+  assert.match(v.run("near", "tick").stderr, /last changed 20.* on ouroboros-host \(idle\) and 20.* on sanctuary/)
   v.ok("far", "serve")
   v.ok("near", "tick")
   assert.equal(v.serving(), "far")
