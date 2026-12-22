@@ -285,6 +285,35 @@ vault("a serve that fails on sanctuary doesn't keep the returning Mac down", () 
   assert.equal(w.serving(), "near")
 })
 
+vault("a serve cut off before its mark keeps its writes when the Mac comes back", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "copy")
+  w.clear("near/run/ouro-vault-tunnel") // the Mac died; at boot only Vaultwarden starts by itself
+  w.ok("far", "serve")
+  w.sql("far", "COMMENT ON DATABASE vaultwarden IS NULL", "postgres")
+  w.write("far", "b")
+  w.ok("near", "tick")
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "far")
+})
+
+vault("a serve that fails leaves nothing running, and serve again marks a side that has no mark", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "copy")
+  w.ok("near", "idle")
+  w.set("far/no-start-ouro-vault-tunnel")
+  assert.match(w.run("far", "serve").stderr, /nothing was left running/)
+  assert.match(w.ok("far", "state"), /^idle/)
+  w.clear("far/no-start-ouro-vault-tunnel")
+  w.ok("far", "serve")
+  w.sql("far", "COMMENT ON DATABASE vaultwarden IS NULL", "postgres")
+  assert.match(w.ok("far", "serve"), /already serves/)
+  assert.match(w.ok("far", "state"), /^serves \d{20}/)
+})
+
 vault("a move that fails leaves the vault where it was", () => {
   for (const broken of ["cut-dump", "far/no-start-ouro-vaultwarden", "far/no-start-ouro-vault-tunnel", "far/unreachable"]) {
     const w = world()

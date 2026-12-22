@@ -38,16 +38,17 @@ at() { # side, verb, args...: runs this script there
 other() { if [ "$1" = sanctuary ]; then echo ouroboros-host; else echo sanctuary; fi; }
 stamp_ok() { [[ "$1" =~ ^[0-9]{14}$ ]] || { echo "needs a UTC stamp, YYYYMMDDHHMMSS" >&2; exit 2; }; }
 
-# Sets near and far to what each side runs (serves, partial, idle or unreachable), and newest to the side whose vault
+# Sets near and far to what each side runs (serves, partial, idle or unreachable), far_live to when sanctuary's vault went
+# live, and newest to the side whose vault
 # went live last. A side that can't be asked may have the newest, so with nothing running here newest is unknown.
 look() {
-  local mine theirs
+  local mine
   read -r near mine <<< "$("$0" state)"
   [ -n "$near" ] || die "this side's containers can't be read"
-  read -r far theirs <<< "$(at sanctuary state || echo unreachable)"
+  read -r far far_live <<< "$(at sanctuary state || echo unreachable)"
   newest=ouroboros-host
   if [ "$far" = unreachable ]; then runs ouro-vaultwarden || newest=unknown
-  elif [[ "$theirs" > "$mine" ]]; then newest=sanctuary; fi
+  elif [[ "$far_live" > "$mine" ]]; then newest=sanctuary; fi
 }
 
 # Whether sanctuary's connector runs, as Cloudflare sees it: yes, no or unknown. The two differ in architecture.
@@ -134,12 +135,20 @@ SQL
     ;;
   serve) # with a stamp: that copy and no other
     [ -z "${2:-}" ] || stamp_ok "$2"
-    if [ -z "${2:-}" ] && [[ "$("$0" state)" = serves* ]]; then echo "$ME already serves vault.ouro.bot"; exit 0; fi
+    if [ -z "${2:-}" ]; then
+      read -r is live <<< "$("$0" state)"
+      if [ "$is" = serves ]; then
+        # A serve killed before its last step left no mark, and an unmarked vault counts as old.
+        [ -n "$live" ] || { answers https://vault.ouro.bot/alive 60 || die "$ME runs the vault, but vault.ouro.bot doesn't answer"; mark; }
+        echo "$ME already serves vault.ouro.bot"; exit 0
+      fi
+    fi
     [ -n "$(sql postgres <<< "SELECT 1 FROM pg_database WHERE datname ~ '^copy_\d{14}$' LIMIT 1")" ] || has_users ||
       die "nothing to serve: $ME has no vault with users in it and no copy of one"
     "$0" idle
     if [ -n "${2:-}" ]; then swap "copy_$2"; else swap newer; fi
-    start
+    # Left running, it could start to answer later, with no mark.
+    (start) || { "$0" idle; die "$ME doesn't serve; nothing was left running"; }
     mark
     taken="$("$0" taken)"
     echo "$ME serves vault.ouro.bot${taken:+, from the copy taken $taken UTC}"
@@ -177,6 +186,12 @@ SQL
     ! moving || { say "a move is running, so nothing was changed"; exit 0; }
     look
     ! moving || { say "a move is running, so nothing was changed"; exit 0; }
+    if [ "$far$far_live" = serves ] && [ "$near" != serves ]; then
+      # It serves alone, so it has the newest writes, but it was cut off before it could mark that.
+      at sanctuary serve >/dev/null || die "$(say "sanctuary runs the vault but couldn't be marked as the newest, so nothing was changed. Run $FAR/vault.sh serve there")"
+      say "sanctuary serves alone, so its vault now counts as the newest"
+      look
+    fi
     case "$newest $far" in
       "sanctuary serves") [ "$near" = idle ] || { "$0" idle; say "sanctuary serves the newest vault, so this Mac stopped serving"; } ;;
       sanctuary*) die "$(say "sanctuary's vault went live last but isn't serving, so nothing was started. Run $FAR/vault.sh serve there; if its vault is lost, run $0 serve here")" ;;
@@ -227,8 +242,11 @@ SQL
     split="$(parted)"
     late="${split:+$(at "$to" late "$split")}"
     back() {
-      # The old side is stopped, so an answer comes from the new one: the move worked and only its last word was lost.
-      if [ "$(code https://vault.ouro.bot/alive)" = 200 ]; then echo "lost touch with $to, but it serves vault.ouro.bot" >&2; return; fi
+      local is live
+      read -r is live <<< "$(at "$to" state || echo unreachable)"
+      # Can't ask it? With the old side stopped, an answer from vault.ouro.bot can only come from the new one.
+      if [ "$is" = unreachable ] && [[ "$(at "$from" state)" = idle* ]] && [ "$(code https://vault.ouro.bot/alive)" = 200 ]; then is=serves live=likely; fi
+      if [ "$is" = serves ] && [ -n "$live" ]; then echo "lost touch with $to, but it serves vault.ouro.bot" >&2; return; fi
       at "$to" idle || true
       if at "$from" resume newest; then echo "the move failed, so $from still serves vault.ouro.bot" >&2
       else echo "the move failed, and $from doesn't serve. Run vault.sh resume newest there" >&2; fi
