@@ -85,6 +85,8 @@ function world() {
     entries: (side: string) => sql(side, "SELECT string_agg(uuid, ' ' ORDER BY uuid) FROM ciphers"),
     databases: (side: string, like: string) => sql(side, `SELECT datname FROM pg_database WHERE datname LIKE '${like}' ORDER BY 1`, "postgres").split("\n").filter(Boolean),
     sql,
+    // As if a serve there was killed just before it wrote down that it went live.
+    unmark: (side: string) => sql(side, `COMMENT ON DATABASE vaultwarden IS ' ${run(side, "taken").stdout.trim()}'`, "postgres"),
     serving: () => ["near", "far"].filter((s) => ["ouro-vault-tunnel", "ouro-vaultwarden"].every((c) => fs.existsSync(`${w}/${s}/run/${c}`))).join("+") || "nobody",
   }
 }
@@ -212,10 +214,9 @@ vault("a move killed or cut off part-way is put right by the 5-minute job", () =
 vault("a copy that lands during a move is never served over newer writes", () => {
   const w = world()
   w.write("near", "a")
-  const soon = new Date(Date.now() + 1000).toISOString().replace(/\D/g, "").slice(0, 14)
-  assert.equal(load(w, soon).status, 0)
-  nextSecond(w)
   w.ok("near", "to", "sanctuary")
+  const live = w.ok("far", "state").split(" ")[1]
+  w.sql("far", `CREATE DATABASE copy_${live.slice(0, 14)} TEMPLATE vaultwarden`, "postgres") // landed as it went live
   w.write("far", "b")
   w.set("ssh-loses-dump")
   assert.notEqual(w.run("near", "to", "ouroboros-host").status, 0)
@@ -291,12 +292,33 @@ vault("a serve cut off before its mark keeps its writes when the Mac comes back"
   w.ok("near", "copy")
   w.clear("near/run/ouro-vault-tunnel") // the Mac died; at boot only Vaultwarden starts by itself
   w.ok("far", "serve")
-  w.sql("far", "COMMENT ON DATABASE vaultwarden IS NULL", "postgres")
+  w.unmark("far")
   w.write("far", "b")
   w.ok("near", "tick")
   assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
   w.ok("near", "tick")
   assert.equal(w.serving(), "far")
+})
+
+vault("sanctuary back from a crash mid-move, with no mark, doesn't win over the Mac's newer writes", () => {
+  for (const trigger of ["the Mac rebooted", "a tick saw sanctuary only through Cloudflare"]) {
+    const w = world()
+    w.write("near", "a")
+    w.ok("near", "copy")
+    nextSecond(w)
+    w.ok("near", "resume", "newest") // the move failed, so the Mac took over again
+    w.write("near", "b")
+    w.ok("far", "serve")
+    w.unmark("far")
+    if (trigger === "the Mac rebooted") w.clear("near/run/ouro-vault-tunnel")
+    else {
+      w.set("far/unreachable")
+      w.ok("near", "tick")
+      w.clear("far/unreachable")
+    }
+    w.ok("near", "tick")
+    assert.deepEqual([w.serving(), w.entries("near")], ["near", "a b"], trigger)
+  }
 })
 
 vault("a serve that fails leaves nothing running, and serve again marks a side that has no mark", () => {
@@ -309,7 +331,7 @@ vault("a serve that fails leaves nothing running, and serve again marks a side t
   assert.match(w.ok("far", "state"), /^idle/)
   w.clear("far/no-start-ouro-vault-tunnel")
   w.ok("far", "serve")
-  w.sql("far", "COMMENT ON DATABASE vaultwarden IS NULL", "postgres")
+  w.unmark("far")
   assert.match(w.ok("far", "serve"), /already serves/)
   assert.match(w.ok("far", "state"), /^serves \d{20}/)
 })

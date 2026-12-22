@@ -38,17 +38,16 @@ at() { # side, verb, args...: runs this script there
 other() { if [ "$1" = sanctuary ]; then echo ouroboros-host; else echo sanctuary; fi; }
 stamp_ok() { [[ "$1" =~ ^[0-9]{14}$ ]] || { echo "needs a UTC stamp, YYYYMMDDHHMMSS" >&2; exit 2; }; }
 
-# Sets near and far to what each side runs (serves, partial, idle or unreachable), far_live to when sanctuary's vault went
-# live, and newest to the side whose vault
+# Sets near and far to what each side runs (serves, partial, idle or unreachable), near_live and far_live to when each
+# side's vault went live, and newest to the side whose vault
 # went live last. A side that can't be asked may have the newest, so with nothing running here newest is unknown.
 look() {
-  local mine
-  read -r near mine <<< "$("$0" state)"
+  read -r near near_live <<< "$("$0" state)"
   [ -n "$near" ] || die "this side's containers can't be read"
   read -r far far_live <<< "$(at sanctuary state || echo unreachable)"
   newest=ouroboros-host
   if [ "$far" = unreachable ]; then runs ouro-vaultwarden || newest=unknown
-  elif [[ "$far_live" > "$mine" ]]; then newest=sanctuary; fi
+  elif [[ "$far_live" > "$near_live" ]]; then newest=sanctuary; fi
 }
 
 # Whether sanctuary's connector runs, as Cloudflare sees it: yes, no or unknown. The two differ in architecture.
@@ -103,9 +102,9 @@ SQL
 # When the two databases parted: the later of the times their copies were taken.
 parted() { printf '%s\n' "$("$0" taken)" "$(at sanctuary taken)" | sort | tail -1; }
 start() {
-  docker start ouro-vaultwarden >/dev/null
+  docker start ouro-vaultwarden >/dev/null || return 1
   answers http://127.0.0.1:8222/alive 60 || die "Vaultwarden doesn't answer on $ME; see docker logs ouro-vaultwarden"
-  docker start ouro-vault-tunnel >/dev/null
+  docker start ouro-vault-tunnel >/dev/null || return 1
   answers https://vault.ouro.bot/alive 60 || die "vault.ouro.bot doesn't answer through $ME's connector; see docker logs ouro-vault-tunnel"
 }
 
@@ -186,10 +185,10 @@ SQL
     ! moving || { say "a move is running, so nothing was changed"; exit 0; }
     look
     ! moving || { say "a move is running, so nothing was changed"; exit 0; }
-    if [ "$far$far_live" = serves ] && [ "$near" != serves ]; then
-      # It serves alone, so it has the newest writes, but it was cut off before it could mark that.
+    if [ "$far$far_live" = serves ] && [ "$near" != serves ] && [[ "$(at sanctuary taken)" > "$near_live" ]]; then
+      # It serves a copy taken after this Mac last went live, and was cut off before it could mark that.
       at sanctuary serve >/dev/null || die "$(say "sanctuary runs the vault but couldn't be marked as the newest, so nothing was changed. Run $FAR/vault.sh serve there")"
-      say "sanctuary serves alone, so its vault now counts as the newest"
+      say "sanctuary serves a copy newer than this Mac's vault, so it now counts as the newest"
       look
     fi
     case "$newest $far" in
