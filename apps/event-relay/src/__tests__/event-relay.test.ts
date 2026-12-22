@@ -158,6 +158,23 @@ describe("event relay", () => {
     expect(await (await call("/v1/hooks/slugger/github", github(body, "gh", { "x-github-delivery": "d2" }))).json()).toMatchObject({ seq: 3 })
   })
 
+  it("serves every event on one issue, dropping only a repeated delivery id", async () => {
+    // ouro-ui#6927 on 2026-12-22: opened, labeled, closed and reopened within 77 seconds; here within 60.
+    let now = Date.parse("2026-12-22T14:06:11Z")
+    const { register, call, pull } = relay(() => now)
+    await register("slugger", { pull_token_sha256: PULL_SHA, secrets: { github: "gh" } })
+    const actions = ["opened", "labeled", "closed", "reopened"]
+    for (const action of actions) {
+      const body = JSON.stringify({ action, issue: { number: 6927 }, repository: { full_name: "ourostack/ouro-ui" } })
+      const delivery = github(body, "gh", { "x-github-event": "issues", "x-github-delivery": action })
+      expect(await (await call("/v1/hooks/slugger/github", delivery)).json()).toMatchObject({ duplicate: false })
+      expect(await (await call("/v1/hooks/slugger/github", delivery)).json()).toMatchObject({ duplicate: true })
+      now += 15_000
+    }
+    const { events } = (await (await pull("slugger")).json()) as { events: { type: string; payload: { action: string } }[] }
+    expect(events.map((event) => `${event.type} ${event.payload.action}`)).toEqual(actions.map((action) => `issues ${action}`))
+  })
+
   it("verifies App Store Connect webhooks with x-apple-signature", async () => {
     // Apple's documented example: HMAC-SHA256 of "Hello, World!" with "This is my secret".
     const headers = new Headers({ "x-apple-signature": "hmacsha256=7f062172b01cb00b53ca068614674a3d982a34062a0f5d37687d5e3377e54657" })

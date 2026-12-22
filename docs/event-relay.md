@@ -34,6 +34,14 @@ A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?ap
 
 An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id seen in the last 14 days is a duplicate: 202, not stored again.
 
+GitHub webhooks are never made by hand either. `scripts/github-hooks.ts` holds the events we ask for (`EVENTS`) and gives them to every unarchived repository of ours in ourostack and spoonjoy, and to each of Ari's own that already has a webhook. GitHub sends nothing for an event a webhook doesn't list, and nothing records the gap: on 2026-12-22 a monitor missed `issues opened` on ouro-ui#6927 because `issues` was added to that webhook 62 seconds later. If an event never arrives, read the webhook's `events` and `updated_at`, then its delivery log (`gh api repos/<owner>/<repo>/hooks/<id>/deliveries`). A 500 there with "context deadline exceeded" means the relay took over 10 seconds to answer, not that the event was lost: look for it in the agent's events log first. To add an event or cover a new repository, run on Slugger's Mac, with an account that administers the repositories:
+
+```sh
+GH_TOKEN=$(gh auth token) HOOK_SECRET=$(jq -r .github ~/AgentBundles/slugger.ouro/state/event-relay-hook-secrets.json) \
+  node --input-type=module -e 'const { wireGithubHooks } = await import("./scripts/github-hooks.ts")
+    console.log("changed:", await wireGithubHooks(process.env.GH_TOKEN, process.env.HOOK_SECRET))'
+```
+
 App Store Connect webhooks are never made by hand. `.github/workflows/appstore-hooks.yml` runs `scripts/appstore-hooks.ts` daily, which gives every app on the team a webhook for each agent in its `AGENTS` list. A new webhook is followed by one `appStoreVersionState` event per platform with the state now, because Apple sends only later changes. To add an agent, register it (above), add it to `AGENTS`, and set `senses.events` in its `agent.json`.
 
 ### Pull
