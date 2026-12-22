@@ -15,7 +15,8 @@ const stubs: Record<string, string> = {
   uname: '[ "$SIDE" = near ] && echo Darwin || echo Linux',
   colima: "exit 0",
   sleep: "exit 0",
-  rsync: '[ ! -e $W/far/unreachable ]',
+  rsync: `[ ! -e $W/kill ] || kill -9 $PPID; [ ! -e $W/far/unreachable ]`,
+  pgrep: "[ -e $W/moving ]",
   curl: `up() { [ -e $W/$1/run/ouro-vault-tunnel ]; }
     case "$*" in
       *127.0.0.1*) [ -e $W/$SIDE/run/ouro-vaultwarden ] && printf 200 || printf 000 ;;
@@ -28,11 +29,12 @@ const stubs: Record<string, string> = {
     [ ! -e $W/far/run/ouro-vault-tunnel ] && [ ! -e $W/lingers ] || echo '{"conns":[{"id":"2","arch":"linux_amd64"}]}'`,
   ssh: `[ ! -e $W/far/unreachable ] || exit 255
     while [ "$1" != sanctuary ]; do shift; done; shift 2
+    [ ! -e $W/ssh-loses-$1 ] || exit 255
     export SIDE=far; exec ${script} "$@"`,
   docker: `D=$W/$SIDE verb=$1; shift
     case "$verb" in
       version) [ $SIDE = near ] && echo arm64 || echo amd64 ;;
-      inspect) [ -e $D/run/$3 ] && echo true || echo false ;;
+      inspect) shift 2; for c in "$@"; do [ -e $D/run/$c ] && echo true || echo false; done ;;
       start) [ -e $D/no-start-$1 ] || touch $D/run/$1 ;;
       stop) for c in "$@"; do rm -f $D/run/$c; done ;;
       exec) [ "$1" = -i ] && shift; shift
@@ -63,6 +65,7 @@ function world() {
     execFileSync(`${pgBin}/pg_ctl`, ["-D", pg, "-w", "-l", `${pg}.log`, "-o", `-k ${pg} -c listen_addresses= -c fsync=off`, "start"], { stdio: "ignore" })
     sql(side, "CREATE DATABASE vaultwarden", "postgres")
   }
+  sql("near", "CREATE TABLE users (uuid text); INSERT INTO users VALUES ('ari')")
   sql("near", "CREATE TABLE ciphers (uuid text PRIMARY KEY, updated_at timestamp NOT NULL)")
   for (const c of ["ouro-vault-tunnel", "ouro-vaultwarden"]) fs.writeFileSync(`${w}/near/run/${c}`, "")
   const run = (side: string, ...args: string[]) => spawnSync(script, args, { env: { ...env, SIDE: side }, encoding: "utf8" })
@@ -102,53 +105,133 @@ vault("moving there and back carries every entry, and running it twice changes n
   w.ok("near", "tick")
   assert.equal(w.serving(), "far", "the 5-minute job leaves a moved vault alone")
   w.write("far", "b")
-  w.sql("near", "SELECT pg_sleep(1)") // the next copy's name is a later second
+  nextSecond(w)
   w.ok("near", "to", "ouroboros-host")
   assert.deepEqual([w.serving(), w.entries("near")], ["near", "a b"])
   assert.equal(w.databases("near", "was_%").length, 1, "what this side had is kept")
 })
 
-vault("when ouroboros-host dies, sanctuary serves the last copy, and a late copy can't replace it", () => {
+const load = (w: ReturnType<typeof world>, stamp: string) =>
+  spawnSync("bash", ["-c", `${script} dump | SIDE=far ${script} load ${stamp}`], { env: { ...w.env, SIDE: "near" }, encoding: "utf8" })
+const nextSecond = (w: ReturnType<typeof world>) => w.sql("near", "SELECT pg_sleep(1.1)") // copies are named by the second
+
+vault("when ouroboros-host dies, sanctuary serves the last copy, and a late one is refused", () => {
   const w = world()
   w.write("near", "a")
   w.ok("near", "copy")
-  w.clear("near/run/ouro-vault-tunnel")
+  w.ok("near", "idle")
   w.ok("far", "serve")
   w.write("far", "b")
-  const dump = spawnSync("bash", ["-c", `${script} dump | SIDE=far ${script} load 20990101000000`], { env: { ...w.env, SIDE: "near" } })
-  assert.equal(dump.status, 0)
+  assert.match(load(w, "20990101000000").stderr, /its own vault is the newest/)
   assert.match(w.ok("far", "serve"), /already serves/)
-  assert.equal(w.entries("far"), "a b")
+  assert.deepEqual([w.entries("far"), w.databases("far", "loading_%")], ["a b", []])
 })
 
 vault("a Mac that comes back stops serving, and what was written there meanwhile is listed", () => {
   const w = world()
   w.write("near", "a")
   w.ok("near", "copy")
-  w.clear("near/run/ouro-vault-tunnel")
-  w.ok("far", "serve")
-  w.set("near/run/ouro-vault-tunnel")
+  w.ok("far", "serve") // while the Mac, cut off, still runs
   w.sql("near", "INSERT INTO ciphers VALUES ('late', now() AT TIME ZONE 'utc' + interval '1 hour')")
+  assert.equal(w.serving(), "near+far")
   w.ok("near", "tick")
   assert.equal(w.serving(), "far")
   const status = w.run("near", "status")
   assert.equal(status.status, 1)
   assert.match(status.stdout, /missing on sanctuary[^]*late\|/)
+  nextSecond(w)
+  assert.match(w.ok("near", "to", "ouroboros-host"), /was_ database[^]*late\|/, "a move back says so once more")
 })
 
-vault("after a reboot the connector starts only if sanctuary's doesn't run", () => {
+vault("sanctuary coming back from the dead doesn't win over the Mac that took over", () => {
+  const w = world()
+  w.write("near", "a")
+  w.ok("near", "to", "sanctuary")
+  w.set("far/unreachable")
+  w.clear("far/run/ouro-vault-tunnel")
+  assert.match(w.run("near", "tick").stderr, /may have the newest vault/)
+  assert.equal(w.serving(), "nobody", "only a person or agent moves the vault to an older copy")
+  w.ok("near", "serve")
+  w.write("near", "new")
+  w.clear("far/unreachable")
+  w.set("far/run/ouro-vault-tunnel")
+  w.ok("near", "tick")
+  assert.deepEqual([w.serving(), w.entries("near")], ["near", "a new"])
+})
+
+vault("after a reboot the connector starts only if sanctuary doesn't serve", () => {
   const w = world()
   w.clear("near/run/ouro-vault-tunnel")
-  w.ok("near", "tick")
-  assert.equal(w.serving(), "near")
   w.set("lingers")
   w.ok("near", "tick")
-  assert.equal(w.serving(), "near", "Cloudflare still lists sanctuary, which says it is idle")
+  assert.equal(w.serving(), "near", "sanctuary says it is idle, whatever Cloudflare still lists")
+  w.set("far/unreachable")
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "nobody", "sanctuary can't be asked and Cloudflare lists it")
   w.clear("lingers")
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "near")
   w.clear("near/run/ouro-vault-tunnel")
   w.set("no-cloudflare")
   w.ok("near", "tick")
   assert.equal(w.serving(), "near", "530 says no connector runs")
+})
+
+vault("a move killed or cut off part-way is put right by the 5-minute job", () => {
+  const w = world()
+  w.write("near", "a")
+  w.set("kill")
+  assert.equal(w.run("near", "to", "sanctuary").signal, "SIGKILL")
+  w.clear("kill")
+  assert.equal(w.serving(), "nobody")
+  w.set("moving")
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "nobody", "a move still running is left alone")
+  w.clear("moving")
+  w.ok("near", "tick")
+  assert.equal(w.serving(), "near")
+
+  w.ok("near", "to", "sanctuary")
+  w.write("far", "b")
+  for (const verb of ["dump", "resume"]) w.set(`ssh-loses-${verb}`)
+  assert.notEqual(w.run("near", "to", "ouroboros-host").status, 0)
+  for (const verb of ["dump", "resume"]) w.clear(`ssh-loses-${verb}`)
+  assert.equal(w.serving(), "nobody")
+  w.ok("near", "tick")
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
+
+  w.set("near/run/ouro-vault-tunnel")
+  w.ok("near", "tick")
+  assert.equal(fs.existsSync(`${w.env.W}/near/run/ouro-vault-tunnel`), false, "a connector left over here is stopped")
+})
+
+vault("a copy that lands during a move is never served over newer writes", () => {
+  const w = world()
+  w.write("near", "a")
+  const soon = new Date(Date.now() + 1000).toISOString().replace(/\D/g, "").slice(0, 14)
+  assert.equal(load(w, soon).status, 0)
+  nextSecond(w)
+  w.ok("near", "to", "sanctuary")
+  w.write("far", "b")
+  w.set("ssh-loses-dump")
+  assert.notEqual(w.run("near", "to", "ouroboros-host").status, 0)
+  assert.deepEqual([w.serving(), w.entries("far")], ["far", "a b"])
+  w.ok("far", "idle")
+  w.ok("far", "serve")
+  assert.equal(w.entries("far"), "a b")
+})
+
+vault("an empty vault is never dumped or served, and the nightly dump comes from the newest side", () => {
+  const w = world()
+  assert.notEqual(w.run("far", "serve").status, 0)
+  assert.notEqual(w.run("far", "dump").status, 0)
+  w.write("near", "a")
+  w.clear("near/run/ouro-vault-tunnel")
+  assert.match(w.ok("near", "dump-newest"), /ciphers/)
+  w.set("near/run/ouro-vault-tunnel")
+  w.ok("near", "to", "sanctuary")
+  w.set("far/unreachable")
+  assert.notEqual(w.run("near", "dump-newest").status, 0)
 })
 
 vault("a move that fails leaves the vault where it was", () => {
@@ -164,9 +247,6 @@ vault("a move that fails leaves the vault where it was", () => {
 
 vault("only the newest 8 copies stay", () => {
   const w = world()
-  for (let n = 1; n <= 10; n++) {
-    const load = spawnSync("bash", ["-c", `${script} dump | SIDE=far ${script} load ${20260101000000 + n}`], { env: { ...w.env, SIDE: "near" }, encoding: "utf8" })
-    assert.equal(load.status, 0, load.stderr)
-  }
+  for (let n = 1; n <= 10; n++) assert.equal(load(w, `${20260101000000 + n}`).status, 0)
   assert.deepEqual([w.databases("far", "copy_%").length, w.databases("far", "copy_%")[0]], [8, "copy_20260101000003"])
 })

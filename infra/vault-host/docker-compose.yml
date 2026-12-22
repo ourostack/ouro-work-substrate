@@ -46,8 +46,8 @@ services:
   cloudflared:
     image: cloudflare/cloudflared:latest
     container_name: ouro-vault-tunnel
-    # `on-failure` doesn't come back after a reboot: on ouroboros-host, `vault.sh tick` first asks whether sanctuary serves.
-    restart: ${TUNNEL_RESTART:-on-failure}
+    # On ouroboros-host only `vault.sh tick` starts it, after asking whether sanctuary has the newest vault.
+    restart: "${TUNNEL_RESTART:-no}"
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN}

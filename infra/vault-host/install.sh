@@ -25,24 +25,41 @@ job() { # label, schedule xml, program args...
 </dict></plist>
 PLIST
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist"
-  echo "loaded $label"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do # the old job can take a moment to go
+    launchctl bootstrap "gui/$(id -u)" "$AGENTS/$label.plist" 2>/dev/null && { echo "loaded $label"; return; }
+    sleep 1
+  done
+  echo "launchd didn't load $label" >&2; exit 1
 }
 
-# Sanctuary gets the same compose file. Only its database runs until `vault.sh to sanctuary` or `serve`. Its secrets go
-# from .env into the containers over ssh; the one file there that holds any is data/rsa_key.pem, which `copy` brings.
-FAR=/mnt/cache/appdata/ouro-vault
-ssh -o BatchMode=yes sanctuary "umask 077; mkdir -p $FAR/data"
-scp -pq "$HERE/vault.sh" "sanctuary:$FAR/vault.sh"
-far() { DOCKER_HOST=ssh://sanctuary VAULT_DATA="$FAR/data" TUNNEL_RESTART=unless-stopped /opt/homebrew/bin/docker-compose --env-file "$STACK/.env" -f "$STACK/docker-compose.yml" "$@"; }
-far up --no-start --no-recreate
-far start vault-db
-docker --context colima-ouro-vault update --restart=on-failure ouro-vault-tunnel >/dev/null
+compose() { /opt/homebrew/bin/docker-compose --env-file "$STACK/.env" -f "$STACK/docker-compose.yml" "$@"; }
 
-# Every 5 minutes: `colima start`, a no-op when the VM runs, then this Mac's connector unless sanctuary serves.
-# The other containers come back by their restart policy.
+# This Mac. Containers that exist are left as they are; on a new Mac only the database starts, and the 5-minute job
+# starts the rest if this side has the newest vault.
+"$STACK/vault.sh" vm
+export DOCKER_CONTEXT=colima-ouro-vault
+compose up --no-start --no-recreate
+compose start vault-db
+docker update --restart=no ouro-vault-tunnel >/dev/null
+
+# Every 5 minutes: starts the VM if it's down, then makes the side with the newest vault serve and the other one stop.
 job bot.ouro.vault-vm "<key>RunAtLoad</key><true/><key>StartInterval</key><integer>300</integer>" \
   "$STACK/vault.sh" tick
 job bot.ouro.vault-copy "<key>StartInterval</key><integer>900</integer>" "$STACK/vault.sh" copy
 job bot.ouro.vault-backup "<key>StartCalendarInterval</key><dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>15</integer></dict>" \
   "$STACK/backup-vault.sh"
+
+# Sanctuary gets the same compose file. Only its database runs until `vault.sh to sanctuary` or `serve`. .env isn't
+# copied there, but Docker keeps what the containers need from it (the database password, the admin token and the tunnel
+# token) in its own files on sanctuary, readable by root. data/rsa_key.pem comes with `copy`.
+FAR=/mnt/cache/appdata/ouro-vault
+ssh -o BatchMode=yes sanctuary "umask 077; mkdir -p $FAR/data"
+scp -pq "$HERE/vault.sh" "sanctuary:$FAR/vault.sh"
+unset DOCKER_CONTEXT
+far() { DOCKER_HOST=ssh://sanctuary VAULT_DATA="$FAR/data" TUNNEL_RESTART=unless-stopped compose "$@"; }
+if ssh -o BatchMode=yes sanctuary "$FAR/vault.sh" state 2>/dev/null | grep -qv '^idle'; then
+  echo "sanctuary is serving, so its containers were left as they are"
+else
+  far up --no-start # also takes a changed image or .env
+fi
+far start vault-db
