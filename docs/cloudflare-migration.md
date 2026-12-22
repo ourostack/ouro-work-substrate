@@ -34,4 +34,4 @@ Vaultwarden moved to ouroboros-host behind Cloudflare Tunnel `ouro-vault` on 202
 1. `.github/workflows/deploy-azure.yml` and its Azure-only auto-deploy scripts/tests have been deleted.
 2. Azure Container Apps (`ouro-prod-vault-control`, `ouro-vault`, `ouro-prod-friends-relay`), Postgres servers, ACR registries, Load Balancer, and VNet have been deleted.
 3. `.github/workflows/deploy-cloudflare.yml` deploys `ouro-mail`, `ouro-vault-control`, and `ouro-trip-control` from `main`.
-4. What Azure still holds is identity, not hosting: `rg-ouro-identity` (Entra External ID, its key vault and account tables), `rg-ouro-teams` (the Teams bot registration) and `rg-tandem-signing`. Leave those there. Azure spend went from $4.64 on 2026-12-10 to under one cent on most days since 2026-12-12 (Cost Management, read 2026-12-22).
+4. Nothing in this repo uses Azure any more. The subscription stays open for other work (sign-in directories, the Teams bot, app signing, Spoonjoy email), so check who owns a resource group before deleting it. Azure spend fell from $4.64 on 2026-12-10 to under one cent on most days since 2026-12-12 (Cost Management, read 2026-12-22).

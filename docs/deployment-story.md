@@ -32,9 +32,9 @@ Those checks are intentionally boring: the hosted service should always be build
 
 ## Still Gated
 
-The remaining mail-delivery proof: delegated HEY forwarding/export and delivery events. These are gated on live provider-level smoke, not a separate approval ceremony.
+The remaining mail-delivery proof: inbound mail from a human-controlled external mailbox, and delegated HEY forwarding/export.
 
-Outbound mail goes through Cloudflare Email Sending, and `mx-probe` proves a send-and-receive round trip every 30 minutes. Nothing reports bounces back yet: the Azure Event Grid callback was removed with the Azure sender.
+Outbound mail goes through Cloudflare Email Sending, and `mx-probe` proves a round trip from Cloudflare to Cloudflare every 30 minutes. Nothing reports bounces back yet: the Azure Event Grid callback was removed with the Azure sender.
 
 ## Branch Protection
 

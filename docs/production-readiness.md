@@ -11,7 +11,7 @@ A change should not be considered production-ready unless these are true:
 - `npm run ci:local` passes.
 - GitHub `CI` passes on the PR.
 - `main` is protected by the `test` status check.
-- Worker changes reach `main` only through green CI, and `deploy-cloudflare.yml` deploys them from there.
+- The CI `worker` job is green before a Worker change merges. It is not a required check, and `deploy-cloudflare.yml` deploys `main` without waiting for it.
 - The mail Worker bundles (`wrangler deploy --dry-run`) and mail it seals in workerd opens in Node; both run in CI.
 - Docs-only changes deploy nothing.
 - The deployed services expose healthy `/health` endpoints.
