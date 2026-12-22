@@ -14,6 +14,8 @@ What keeps it up:
 
 Secrets live only in `~/ouro-vault-stack/.env` (`VAULT_PG_PASSWORD`, `VAULT_ADMIN_TOKEN`, `CLOUDFLARE_TUNNEL_TOKEN`), and `rsa_key.pem` lives in `~/ouro-vault-stack/data/`. Never copy either into the repo, logs or chat. Sanctuary holds them too: `rsa_key.pem` in its `data/`, and the values from `.env` in Docker's own files, readable by root there.
 
+To sign in by hand, use the agents' own client (`src/repertoire/bitwarden-native.ts` in ourostack/ouroboros), not `bw`: `bw` 2026.3.0 fails to sign in to this Vaultwarden version with a new account, and no agent has used it here since 2026-11-12.
+
 Don't run `docker-compose up` by hand: it starts the vault on a side that may not have the newest one. On a rebuilt Mac, `install.sh` starts an empty database. If sanctuary has a copy, run `serve` there, then `vault.sh to ouroboros-host`. Otherwise restore a dump (below).
 
 ```bash
@@ -44,3 +46,4 @@ How it avoids losing a write: a copy always loads into a new database, and `serv
 
 - 2026-12-10: moved off Azure onto this host, in the shared `ouroprobe` VM, with containers started by hand.
 - 2026-12-12 16:44 PST: the host rebooted. Nothing started Colima again, so the vault answered 530 until 2026-12-18 13:46 UTC, about 5.5 days. During that time the backup job wrote 0-byte dumps, and the 14-day prune would soon have deleted the last good ones. Fixed by giving the vault its own VM, the boot job, the safe backup script and the Slugger alerts above.
+- 2026-12-22: second copy installed on sanctuary and drilled on the real machines. A move and the move back left the vault unreachable for 5.0 s and 4.3 s. With this Mac's three containers stopped, sanctuary answered 3.8 s later, most of it `serve`; a real failure also takes however long somebody needs to notice and run it. Every entry matched afterwards.
