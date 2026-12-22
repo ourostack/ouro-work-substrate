@@ -1,7 +1,5 @@
 // Cloudflare Email Sending outbound adapter: sends native agent mail via Cloudflare Workers' `send_email` binding or
-// the Cloudflare Email Sending REST API, replacing Azure Communication Services (ACS).
-import type { AcsSenderUsernames } from "./acs"
-import type { Fetch } from "./azure"
+// the Cloudflare Email Sending REST API. It verifies the whole domain, so a new `<agent>@<domain>` needs no setup.
 import { logEvent } from "./log"
 
 export interface OutboundMailMessage {
@@ -35,18 +33,6 @@ export interface CloudflareSendEmailBinding {
     text: string
     html?: string
   }): Promise<{ messageId?: string } | void>
-}
-
-/**
- * Cloudflare Email Sending authenticates the domain as a whole (SPF/DKIM), so individual `<agent>@<domain>` sender
- * usernames need no per-agent provisioning call (unlike ACS).
- */
-export function cloudflareSenderUsernames(): AcsSenderUsernames {
-  return {
-    async ensure() {
-      // No-op: any address under the verified Cloudflare Email Sending domain is authorized.
-    },
-  }
 }
 
 function normalizeDomain(domain: string): string {
@@ -100,7 +86,7 @@ export function cloudflareBindingSender(input: { binding: CloudflareSendEmailBin
   }
 }
 
-export function cloudflareApiSender(input: { accountId: string; apiToken: string; domain: string; fetch?: Fetch }): OutboundMailSender {
+export function cloudflareApiSender(input: { accountId: string; apiToken: string; domain: string; fetch?: typeof fetch }): OutboundMailSender {
   const fetchImpl = input.fetch ?? fetch
   const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/email/sending/send`
   return {

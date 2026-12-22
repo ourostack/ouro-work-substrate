@@ -6,10 +6,10 @@ Report security issues privately to the repository owner. Do not open public iss
 
 ## Secret Handling
 
-- Do not commit control tokens, vault passwords, private mail keys, Azure credentials, registry credentials, or scratch files containing any of those.
+- Do not commit control tokens, vault passwords, private mail keys, Cloudflare tokens, or scratch files containing any of those.
 - Mail Control returns newly generated private mail keys exactly once; callers must store them in the owning agent vault immediately.
 - The mail Worker stores encrypted raw MIME and encrypted private envelopes. Hosted services should not be able to read message bodies.
-- GitHub Actions deploys with Azure OIDC. Do not add long-lived Azure client secrets to GitHub. The mail Worker's `ouro-mail-worker` client secret lives only as a Cloudflare Worker secret.
+- GitHub Actions deploys the Workers with the `CLOUDFLARE_API_TOKEN` repository secret. Each Worker's own admin token is a Cloudflare Worker secret.
 - Logs may include routing metadata and health context. Logs must not include message bodies, vault passwords, private keys, bearer tokens, or raw MIME.
 
 ## Production Gates

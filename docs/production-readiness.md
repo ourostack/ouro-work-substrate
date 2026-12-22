@@ -11,10 +11,9 @@ A change should not be considered production-ready unless these are true:
 - `npm run ci:local` passes.
 - GitHub `CI` passes on the PR.
 - `main` is protected by the `test` status check.
-- The deploy path uses GitHub OIDC, not long-lived Azure secrets.
-- Azure runtime, infrastructure, and workflow changes merged to `main` deploy only after green CI.
+- Worker changes reach `main` only through green CI, and `deploy-cloudflare.yml` deploys them from there.
 - The mail Worker bundles (`wrangler deploy --dry-run`) and mail it seals in workerd opens in Node; both run in CI.
-- Docs-only changes skip Azure rollout.
+- Docs-only changes deploy nothing.
 - The deployed services expose healthy `/health` endpoints.
 - The mail Worker's `/health` reports the expected mailbox/source-grant counts.
 - Mailbox ensure is idempotent.
@@ -31,7 +30,7 @@ The production proof for Slugger established:
 - Delegated HEY alias: `test.example.owner.slugger@ouro.bot`.
 - Native inbound placement: Screener.
 - Delegated HEY placement: Imbox.
-- Storage: Azure Blob Storage encrypted payload records.
+- Storage: encrypted payload records, in R2 since 2026-12-10.
 - Encryption: `RSA-OAEP-SHA256+A256GCM`.
 - Inbound edge: Cloudflare Email Routing into the `ouro-mail` Worker. (The original proof ran on an Azure SMTP Container App; the properties below carried over.)
 
@@ -41,7 +40,7 @@ Future changes do not need to reuse Slugger for every test, but they must preser
 
 The system scales by keeping responsibilities separate:
 
-- Blob Storage is durable data and registry backing.
+- R2 is durable data and registry backing.
 - The mail Worker scales per message and per control request on Cloudflare.
 - Vault Control scales conservatively because account creation is sensitive.
 - Agent-side readers and senses stay in the harness, where private keys and lived context belong.
@@ -49,7 +48,7 @@ The system scales by keeping responsibilities separate:
 Before increasing traffic, decide whether the bottleneck is:
 
 - Worker CPU time or errors;
-- Blob Storage throughput;
+- R2 throughput;
 - sender-policy and Screener processing;
 - local agent decryption/read throughput;
 - human review and recovery workflows.

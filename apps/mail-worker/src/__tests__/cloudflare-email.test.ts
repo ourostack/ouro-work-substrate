@@ -2,15 +2,8 @@ import { describe, expect, it, vi } from "vitest"
 import {
   cloudflareApiSender,
   cloudflareBindingSender,
-  cloudflareSenderUsernames,
   validateOutboundMessage,
 } from "../cloudflare-email"
-
-describe("cloudflareSenderUsernames", () => {
-  it("succeeds as a no-op because Cloudflare Email Sending authenticates the domain", async () => {
-    await expect(cloudflareSenderUsernames().ensure("slugger")).resolves.toBeUndefined()
-  })
-})
 
 describe("validateOutboundMessage", () => {
   it("rejects invalid sender, recipients, subject, and text", () => {

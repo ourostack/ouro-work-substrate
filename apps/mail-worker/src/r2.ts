@@ -1,6 +1,5 @@
-// Cloudflare R2 adapter for BlobContainer, plus a dual-read migration wrapper that reads R2 first and falls back to
-// Azure Blob Storage during the zero-downtime cutover from Azure to R2.
-import { PreconditionFailedError, type BlobContainer, type BlobObject } from "./azure"
+// Cloudflare R2 adapter for BlobContainer.
+import { PreconditionFailedError, type BlobContainer, type BlobObject } from "./blobs"
 
 export interface R2ObjectBodyLike {
   arrayBuffer(): Promise<ArrayBuffer>
@@ -60,29 +59,6 @@ export function r2BlobContainer(bucket: R2BucketLike): BlobContainer {
         cursor = page.truncated ? page.cursor : undefined
       } while (cursor && names.length < limit)
       return names.slice(0, limit)
-    },
-  }
-}
-
-/**
- * Dual-read container for Azure Blob -> Cloudflare R2 migration: writes always land in `primary` (R2); reads check
- * `primary` first and fall back to `fallback` (Azure Blob). A fallback hit strips the Azure ETag (`etag: null`) so an
- * optimistic registry update seeds R2 cleanly with `ifNoneMatch: "*"`.
- */
-export function dualReadBlobContainer(input: { primary: BlobContainer; fallback: BlobContainer }): BlobContainer {
-  return {
-    async get(name: string): Promise<BlobObject | null> {
-      const hit = await input.primary.get(name)
-      if (hit) return hit
-      const legacy = await input.fallback.get(name)
-      return legacy ? { body: legacy.body, etag: null } : null
-    },
-    async put(name, body, conditions) {
-      await input.primary.put(name, body, conditions)
-    },
-    async list(prefix: string, limit = Infinity): Promise<string[]> {
-      const [primaryNames, fallbackNames] = await Promise.all([input.primary.list(prefix, limit), input.fallback.list(prefix, limit)])
-      return [...new Set([...primaryNames, ...fallbackNames])].sort().slice(0, limit)
     },
   }
 }

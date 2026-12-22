@@ -37,7 +37,6 @@ describe("Cloudflare-only deployment and probe contract", () => {
       expect(config.send_email).toEqual([{ name: "SEND_EMAIL" }])
       expect(config.vars).toEqual({
         MAIL_DOMAIN: "ouro.bot",
-        MAIL_STORAGE_BACKEND: "r2",
         MAIL_CONTAINER: "ouro-mailroom",
         MAIL_REGISTRY_BLOB: "registry/mailroom.json",
       })

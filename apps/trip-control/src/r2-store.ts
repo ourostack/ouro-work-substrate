@@ -1,4 +1,4 @@
-// Cloudflare R2 backing for TripLedgerStore, replacing AzureBlobTripLedgerStore with zero Azure dependencies.
+// Cloudflare R2 backing for TripLedgerStore.
 import {
   emptyTripLedgerRegistry,
   ensureAgentTripLedger,

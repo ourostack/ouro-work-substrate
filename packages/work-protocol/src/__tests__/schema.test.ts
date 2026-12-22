@@ -104,7 +104,6 @@ describe("work-protocol v1 schema", () => {
       "/v1/ledgers/ensure",
       "/v1/mailboxes/ensure",
       "/v1/mailboxes/rotate-keys",
-      "/v1/outbound/events/azure-communication-services",
       "/v1/trips/get",
       "/v1/trips/list",
       "/v1/trips/upsert",

@@ -6,30 +6,27 @@ import {
   type MailroomPublicEnsureResult,
   type StoredMailMessage,
 } from "@ouro.bot/work-protocol"
-import type { AcsSenderUsernames } from "./acs"
-import { PreconditionFailedError, readJsonBlob, type BlobContainer } from "./azure"
+import { PreconditionFailedError, readJsonBlob, type BlobContainer } from "./blobs"
 import { validateOutboundMessage, type OutboundMailMessage, type OutboundMailSender } from "./cloudflare-email"
 import { logEvent } from "./log"
-import { handleOutboundEvents, OUTBOUND_EVENTS_PATH } from "./outbound"
 import type { RegistryStore } from "./registry"
 
 // Mail control: the authenticated door `ouro connect mail` and `ouro account ensure` use to give an agent its mailbox
 // and delegated source grants. It writes public keys to the registry and returns new private keys exactly once; the
 // caller stores them in the owning agent's vault. Nothing here keeps a private key.
 
-export type ControlStorageDescriptor =
-  | { kind?: "azure-blob"; azureAccountUrl: string; container: string; registryBlob: string }
-  | { kind: "cloudflare-r2"; bucket: string; registryBlob: string }
+export interface ControlStorageDescriptor {
+  bucket: string
+  registryBlob: string
+}
 
 export interface ControlOptions {
   registry: RegistryStore
-  /** The mail container, where ACS delivery reports update the harness's outbound records. */
   blobs: BlobContainer
   adminToken: string
   domain: string
   /** Where the registry and mail live, returned so the harness can read mail without more config. */
   storage: ControlStorageDescriptor
-  senderUsernames?: AcsSenderUsernames
   outboundSender?: OutboundMailSender
 }
 
@@ -96,28 +93,9 @@ function sameToken(given: string, expected: string): boolean {
 }
 
 function storageFields(storage: ControlStorageDescriptor, domain: string, revision: string) {
-  if (storage.kind === "cloudflare-r2") {
-    return {
-      publicRegistry: {
-        kind: "cloudflare-r2",
-        bucket: storage.bucket,
-        blob: storage.registryBlob,
-        domain,
-        revision,
-      },
-      blobStore: { kind: "cloudflare-r2", bucket: storage.bucket },
-    }
-  }
   return {
-    publicRegistry: {
-      kind: "azure-blob",
-      azureAccountUrl: storage.azureAccountUrl,
-      container: storage.container,
-      blob: storage.registryBlob,
-      domain,
-      revision,
-    },
-    blobStore: { kind: "azure-blob", azureAccountUrl: storage.azureAccountUrl, container: storage.container },
+    publicRegistry: { kind: "cloudflare-r2", bucket: storage.bucket, blob: storage.registryBlob, domain, revision },
+    blobStore: { kind: "cloudflare-r2", bucket: storage.bucket },
   }
 }
 
@@ -195,14 +173,11 @@ export async function handleControlRequest(request: Request, options: ControlOpt
         ok: true,
         service: "ouro-mail",
         domain: registry.domain,
-        storage: options.storage.kind === "cloudflare-r2" ? "cloudflare-r2" : "azure-blob",
+        storage: "cloudflare-r2",
         mailboxes: registry.mailboxes.length,
         sourceGrants: registry.sourceGrants.length,
         revision,
       })
-    }
-    if (request.method === "POST" && pathname === OUTBOUND_EVENTS_PATH) {
-      return await handleOutboundEvents(await readJson(request), options.blobs)
     }
 
     const isEnsure = request.method === "POST" && pathname === "/v1/mailboxes/ensure"
@@ -301,7 +276,6 @@ export async function handleControlRequest(request: Request, options: ControlOpt
       return mailboxResponse(options, result, { rotatedMailbox: result.rotatedMailbox, rotatedSourceGrant: result.rotatedSourceGrant })
     }
 
-    await options.senderUsernames?.ensure(agentId)
     const result = await options.registry.update((registry) => fromRequest(() => ensurePublicMailboxRegistry({ ...target, registry })))
     logEvent({
       event: "mailbox_ensured",
