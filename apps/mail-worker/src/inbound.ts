@@ -31,7 +31,14 @@ export interface InboundEmail {
 const MESSAGE_INDEX_SORT_MAX_MS = 9_999_999_999_999
 
 function addresses(list: Address[] | undefined): string[] {
-  return (list ?? []).flatMap((entry) => "group" in entry && entry.group ? addresses(entry.group) : entry.address ? [normalizeMailAddress(entry.address)] : [])
+  return (list ?? []).flatMap((entry) => {
+    if ("group" in entry && entry.group) return addresses(entry.group)
+    try {
+      return [normalizeMailAddress(entry.address!)]
+    } catch {
+      return [] // one address nobody can read must not turn the whole message away
+    }
+  })
 }
 
 function htmlText(html: string): string {
@@ -71,11 +78,18 @@ export function cloudflareAuthentication(email: Pick<Email, "headers">): MailAut
 function whoSentIt(email: Email, from: string | undefined, mailFrom: string): string {
   if (!from) return mailFrom && `${mailFrom} (unverified)`
   const covers = (domain: string) => `.${from.split("@")[1]}`.endsWith(`.${domain}`)
-  // The sender chooses the names in the SPF results, so DKIM and DMARC are read only before them, and SPF only from the
-  // last one and for a bounce address too plain to hold a verdict of its own.
-  const [signed, ...spf] = cloudflareVerdicts(email).split(/(?<=[;\s])spf=/)
-  const backed = [...signed!.matchAll(/[;\s](?:dkim=pass\s+header\.d|dmarc=pass\s+header\.from)=([\w.-]+)/g)].some((match) => covers(match[1]!))
-    || (/^[\w.+-]+@[\w.-]+$/.test(mailFrom) && covers(mailFrom.split("@")[1]!) && /^pass\s[^;]*\ssmtp\.mailfrom=/.test(spf.at(-1) ?? ""))
+  // The sender's own text can end up in this header, `;` and all: in a DKIM identity (`header.i`), the From domain, the
+  // HELO name and the bounce address. Cloudflare writes one DMARC result, after DKIM's and before SPF's, so if there are
+  // two, DMARC proves nothing. DKIM counts only before it with no identity or From domain there. SPF counts only from the last
+  // result, for a bounce address too plain to hold one.
+  const verdicts = cloudflareVerdicts(email)
+  const [dkim, dmarc, forged] = verdicts.split(/;\s*dmarc=/)
+  const passes = [
+    ...(dmarc && forged === undefined ? [/^pass header\.from=([\w.-]+)(?=[ \t\r\n;]|$)/.exec(dmarc)] : []),
+    ...(dmarc && !/header\.(?:i|from)=|spf=/.test(dkim!) ? dkim!.matchAll(/;\s*dkim=pass header\.d=([\w.-]+)(?=[ \t\r\n;]|$)/g) : []),
+    ...(/^pass [^;]* smtp\.mailfrom=/.test(verdicts.split(/;\s*spf=/).at(-1)!) ? [/^[\w.+-]+@([\w.-]+)$/.exec(mailFrom)] : []),
+  ]
+  const backed = passes.some((pass) => pass && covers(pass[1]!))
   return backed && email.headers.filter((entry) => entry.key === "from").length === 1 ? from : `${from} (unverified)`
 }
 
