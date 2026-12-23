@@ -1,13 +1,15 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import {
+  buildSenderPolicy,
   ensurePublicMailboxRegistry,
   normalizeMailAddress,
   rotatePublicMailboxRegistryKeys,
   type MailroomPublicEnsureResult,
+  type MailroomRegistry,
   type StoredMailMessage,
 } from "@ouro.bot/work-protocol"
 import { PreconditionFailedError, readJsonBlob, type BlobContainer } from "./blobs"
-import { validateOutboundMessage, type OutboundMailMessage, type OutboundMailSender } from "./cloudflare-email"
+import { MAX_HEADER_BYTES, validateOutboundMessage, type OutboundMailMessage, type OutboundMailSender } from "./cloudflare-email"
 import { logEvent } from "./log"
 import type { RegistryStore } from "./registry"
 
@@ -122,7 +124,7 @@ function mailboxResponse(options: ControlOptions, result: MailroomPublicEnsureRe
 function stringListField(value: unknown, name: string): string[] | undefined {
   if (value === undefined || value === null) return undefined
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== "string")) {
-    throw new BadRequest(`${name} must be an array of email strings`)
+    throw new BadRequest(`${name} must be an array of strings`)
   }
   return value as string[]
 }
@@ -135,7 +137,8 @@ function decodeBlobKey(pathname: string): string {
 }
 
 // The mail sense's read door (`sense-mail` polls it): the agent's newest native-mailbox messages, newest first, still
-// sealed to the mailbox key. The message index sorts newest first, so one short list finds them among delegated mail.
+// sealed to the mailbox key, with who is let in or turned away, so a decision takes effect at the next read. The
+// message index sorts newest first, so one short list finds them among delegated mail.
 const MAIL_READ_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/messages$/
 const MAIL_READ_INDEX_SCAN = 200
 const MAIL_READ_LIMIT = 25
@@ -156,6 +159,20 @@ async function newestNativeMail(blobs: BlobContainer, agentId: string) {
     authentication: record.value.authentication ?? null,
     encrypted: record.value.privateEnvelope,
   }] : [])
+}
+
+// The decision door: lets a sender in to the agent's own mailbox, or turns one away. The newest decision goes first,
+// because the first policy that matches decides. A repeat of the decision in force changes nothing.
+const SENDER_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/senders\/([^/]+)$/
+
+function decideSender(registry: MailroomRegistry, input: { agentId: string; sender: string; action: "allow" | "discard"; reason: string }) {
+  const { agentId, sender, action, reason } = input
+  const policies = registry.senderPolicies ?? []
+  const own = policies.filter((policy) => policy.agentId === agentId && policy.scope === "native" && policy.match.kind === "email" && normalizeMailAddress(policy.match.value) === sender)
+  const inForce = policies.find((policy) => policy.agentId === agentId && (own.includes(policy) || policy.scope !== "native" || policy.match.kind !== "email"))
+  if (inForce && own.includes(inForce) && inForce.action === action) return { registry, policy: inForce, changed: false }
+  const policy = buildSenderPolicy({ agentId, scope: "native", match: { kind: "email", value: sender }, action, actor: { kind: "agent", agentId }, reason })
+  return { registry: { ...registry, senderPolicies: [policy, ...policies.filter((entry) => !own.includes(entry))] }, policy, changed: true }
 }
 
 function isAuthorized(request: Request, adminToken: string): boolean {
@@ -187,13 +204,27 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     const isBlobObject = (request.method === "GET" || request.method === "PUT") && pathname.startsWith("/v1/blobs/")
     const mailReadAgent = request.method === "GET" ? pathname.match(MAIL_READ_PATH)?.[1] : undefined
 
-    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject && !mailReadAgent) {
+    const senderDecision = request.method === "PUT" ? pathname.match(SENDER_PATH) : null
+
+    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject && !mailReadAgent && !senderDecision) {
       return json(404, { ok: false, error: "not found" })
     }
     if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
 
     if (mailReadAgent) {
-      return json(200, { ok: true, messages: await newestNativeMail(options.blobs, mailReadAgent) })
+      const [messages, { registry }] = await Promise.all([newestNativeMail(options.blobs, mailReadAgent), options.registry.read()])
+      return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === mailReadAgent) })
+    }
+
+    if (senderDecision) {
+      const agentId = senderDecision[1]!
+      const sender = fromRequest(() => normalizeMailAddress(decodeURIComponent(senderDecision[2]!)))
+      const { action, reason } = await readBody(request)
+      if (action !== "allow" && action !== "discard") throw new BadRequest("action must be allow or discard")
+      if (typeof reason !== "string" || !reason.trim()) throw new BadRequest("reason must say who decided and why")
+      const { policy, changed } = await options.registry.update((registry) => decideSender(registry, { agentId, sender, action, reason: reason.trim() }))
+      logEvent({ event: "sender_decided", message: "mail sender let in or turned away", meta: { agentId, action, changed } })
+      return json(200, { ok: true, policy, changed })
     }
 
     if (isBlobList) {
@@ -238,6 +269,8 @@ export async function handleControlRequest(request: Request, options: ControlOpt
         subject: typeof body.subject === "string" ? body.subject : "",
         text: typeof body.text === "string" ? body.text : "",
         html: typeof body.html === "string" ? body.html : undefined,
+        inReplyTo: textField(body.inReplyTo, "inReplyTo", MAX_HEADER_BYTES),
+        references: stringListField(body.references, "references"),
       }
       fromRequest(() => validateOutboundMessage(message, options.domain))
       const sent = await options.outboundSender.send(message)

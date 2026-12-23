@@ -11,6 +11,9 @@ export interface OutboundMailMessage {
   subject: string
   text: string
   html?: string
+  /** The Message-ID this answers, and the thread's ids oldest first: they keep a reply in its thread. */
+  inReplyTo?: string
+  references?: string[]
 }
 
 export interface OutboundSendResult {
@@ -32,6 +35,7 @@ export interface CloudflareSendEmailBinding {
     subject: string
     text: string
     html?: string
+    headers?: Record<string, string>
   }): Promise<{ messageId?: string } | void>
 }
 
@@ -61,10 +65,25 @@ export function validateOutboundMessage(message: OutboundMailMessage, domain: st
   }
 }
 
+/** Cloudflare refuses the whole message when one header is longer (its email headers reference, read 2026-12-23). */
+export const MAX_HEADER_BYTES = 2048
+
+/** The headers that thread a reply. A long thread keeps its first id and its newest, as RFC 5322 clients do. */
+function threadingHeaders(message: OutboundMailMessage): Record<string, string> {
+  const [root, ...later] = (message.references ?? []).map((id) => id.trim()).filter(Boolean)
+  const references = (ids: string[]) => [root, ...ids].join(" ")
+  while (later.length && Buffer.byteLength(references(later)) > MAX_HEADER_BYTES) later.shift()
+  return {
+    ...(message.inReplyTo ? { "In-Reply-To": message.inReplyTo } : {}),
+    ...(root ? { References: references(later) } : {}),
+  }
+}
+
 export function cloudflareBindingSender(input: { binding: CloudflareSendEmailBinding; domain: string }): OutboundMailSender {
   return {
     async send(message) {
       validateOutboundMessage(message, input.domain)
+      const headers = threadingHeaders(message)
       const result = await input.binding.send({
         from: message.from.trim().toLowerCase(),
         to: message.to.map((addr) => addr.trim().toLowerCase()),
@@ -74,6 +93,7 @@ export function cloudflareBindingSender(input: { binding: CloudflareSendEmailBin
         subject: message.subject,
         text: message.text,
         ...(message.html ? { html: message.html } : {}),
+        ...(Object.keys(headers).length ? { headers } : {}),
       })
       const messageId = (result && typeof result.messageId === "string" && result.messageId) || crypto.randomUUID()
       logEvent({

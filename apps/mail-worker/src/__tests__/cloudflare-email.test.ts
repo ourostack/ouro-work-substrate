@@ -50,4 +50,20 @@ describe("cloudflareBindingSender", () => {
     expect(minimal.provider).toBe("cloudflare-email-sending")
     expect(minimal.messageId.length).toBeGreaterThan(0)
   })
+
+  it("keeps a reply in its thread, dropping middle ids when the thread outgrows the header", async () => {
+    const send = vi.fn(async (_message: { headers?: Record<string, string> }) => undefined)
+    const sender = cloudflareBindingSender({ binding: { send }, domain: "ouro.bot" })
+    const reply = { from: "slugger@ouro.bot", to: ["friend@example.test"], subject: "Re: hi", text: "ok" }
+
+    await sender.send({ ...reply, inReplyTo: "<m2@x.test>", references: ["<m1@x.test>", " <m2@x.test> "] })
+    expect(send.mock.lastCall![0].headers).toEqual({ "In-Reply-To": "<m2@x.test>", References: "<m1@x.test> <m2@x.test>" })
+
+    const ids = Array.from({ length: 60 }, (_, n) => `<${n}-${"a".repeat(60)}@x.test>`)
+    await sender.send({ ...reply, references: ids })
+    const kept = send.mock.lastCall![0].headers!.References!
+    expect(kept.length).toBeLessThanOrEqual(2048)
+    expect(kept.split(" ")[0]).toBe(ids[0])
+    expect(kept.split(" ").slice(1)).toEqual(ids.slice(-(kept.split(" ").length - 1)))
+  })
 })
