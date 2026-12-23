@@ -144,6 +144,45 @@ describe("handleControlRequest", () => {
     expect((await call("GET", "/v1/mail/../messages")).status).toBe(404)
   })
 
+  it("lets a sender in or turns one away at the next read, and changes nothing the second time", async () => {
+    const { call, blobs } = setup()
+    const stored = (id: string, agentId: string, value: string, action: string, scope = "native") =>
+      ({ schemaVersion: 1, policyId: id, agentId, scope, match: { kind: "email", value }, action, reason: "earlier" })
+    const kept = [stored("p_ari", "ada", "ari@example.test", "allow"), stored("p_all", "ada", "bo@example.test", "discard", "all"), stored("p_other", "eve", "bo@example.test", "discard")]
+    await blobs.put("registry/mailroom.json", JSON.stringify({ schemaVersion: 1, domain: DOMAIN, mailboxes: [], sourceGrants: [], senderPolicies: kept }))
+    const inForce = async () => (await call("GET", "/v1/mail/ada/messages")).body.senderPolicies
+      .map((p: { match: { value: string }; action: string }) => `${p.action} ${p.match.value}`)
+    const decide = (action: unknown, reason: unknown = "Ari asked", sender = "Bo@Example.test") =>
+      call("PUT", `/v1/mail/ada/senders/${encodeURIComponent(sender)}`, { action, reason })
+
+    const letIn = await decide("allow")
+    expect(letIn).toMatchObject({ status: 200, body: { changed: true, policy: { match: { value: "bo@example.test" }, action: "allow", reason: "Ari asked", actor: { kind: "agent", agentId: "ada" } } } })
+    expect(await inForce()).toEqual(["allow bo@example.test", "allow ari@example.test", "discard bo@example.test"])
+    expect((await decide("allow", "again")).body).toEqual({ ok: true, changed: false, policy: letIn.body.policy })
+
+    // Turning them away replaces the decision; two copies deciding at once still leave one.
+    expect((await Promise.all([decide("discard"), decide("discard")])).map((r) => r.status)).toEqual([200, 200])
+    expect(await inForce()).toEqual(["discard bo@example.test", "allow ari@example.test", "discard bo@example.test"])
+
+    // Someone let in long ago is already let in, whoever was decided on since. A wider rule in front of a decision is
+    // what decides, so deciding again goes in front of it.
+    expect((await decide("allow", "x", "ari@example.test")).body.changed).toBe(false)
+    await blobs.put("registry/mailroom.json", JSON.stringify({ schemaVersion: 1, domain: DOMAIN, mailboxes: [], sourceGrants: [], senderPolicies: [kept[1], stored("p_bo", "ada", "bo@example.test", "allow")] }))
+    expect((await decide("allow")).body.changed).toBe(true)
+    expect(await inForce()).toEqual(["allow bo@example.test", "discard bo@example.test"])
+
+    expect((await decide("maybe")).body.error).toBe("action must be allow or discard")
+    expect((await decide("allow", " ")).body.error).toBe("reason must say who decided and why")
+    expect((await decide("allow", "x", "bo@example.test (unverified)")).status).toBe(400)
+    expect((await call("PUT", "/v1/mail/ada/senders/bo%40example.test", { action: "allow", reason: "x" }, "wrong")).status).toBe(401)
+  })
+
+  it("starts the let-in list in a registry that has none", async () => {
+    const { call } = setup()
+    expect((await call("GET", "/v1/mail/ada/messages")).body.senderPolicies).toEqual([])
+    expect((await call("PUT", "/v1/mail/ada/senders/bo@example.test", { action: "allow", reason: "Ari asked" })).body.changed).toBe(true)
+  })
+
   it("answers 404 for anything else", async () => {
     const { call } = setup()
     expect((await call("GET", "/v1/mailboxes/ensure")).status).toBe(404)
@@ -239,7 +278,10 @@ describe("handleControlRequest", () => {
       subject: "Hello",
       text: "Body",
       html: "<p>Body</p>",
+      inReplyTo: "<m2@example.test>",
+      references: ["<m1@example.test>", "<m2@example.test>"],
     })
     expect(sent).toEqual({ status: 202, body: { ok: true, provider: "cloudflare-email-sending", messageId: "msg-42" } })
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ inReplyTo: "<m2@example.test>", references: ["<m1@example.test>", "<m2@example.test>"] }))
   })
 })
