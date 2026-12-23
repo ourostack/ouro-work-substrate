@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import {
-  cloudflareApiSender,
-  cloudflareBindingSender,
-  validateOutboundMessage,
-} from "../cloudflare-email"
+import { cloudflareBindingSender, validateOutboundMessage } from "../cloudflare-email"
 
 describe("validateOutboundMessage", () => {
   it("rejects invalid sender, recipients, subject, and text", () => {
@@ -53,50 +49,5 @@ describe("cloudflareBindingSender", () => {
     })
     expect(minimal.provider).toBe("cloudflare-email-sending")
     expect(minimal.messageId.length).toBeGreaterThan(0)
-  })
-})
-
-describe("cloudflareApiSender", () => {
-  it("sends messages through the Cloudflare Email Sending REST API and reports failures", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(Response.json({ success: true, result: { message_id: "api-msg-1" } }))
-      .mockResolvedValueOnce(Response.json({ success: true, result: {} }))
-      .mockResolvedValueOnce(Response.json({ success: false, errors: [{ message: "domain not verified" }] }, { status: 403 }))
-      .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
-
-    const sender = cloudflareApiSender({
-      accountId: "acct-1",
-      apiToken: "cf-tok",
-      domain: "ouro.bot",
-      fetch: fetchMock as unknown as typeof fetch,
-    })
-
-    const r1 = await sender.send({
-      from: "slugger@ouro.bot",
-      to: ["friend@example.test"],
-      cc: ["cc@example.test"],
-      bcc: ["bcc@example.test"],
-      replyTo: "reply@ouro.bot",
-      subject: "Hi",
-      text: "Hello",
-      html: "<p>Hello</p>",
-    })
-    expect(r1).toEqual({ provider: "cloudflare-email-sending", messageId: "api-msg-1" })
-
-    const r2 = await sender.send({ from: "slugger@ouro.bot", to: ["friend@example.test"], subject: "Hi", text: "Hello" })
-    expect(r2.messageId.length).toBeGreaterThan(0)
-
-    await expect(sender.send({ from: "slugger@ouro.bot", to: ["friend@example.test"], subject: "Hi", text: "Hello" })).rejects.toThrow("domain not verified")
-    await expect(sender.send({ from: "slugger@ouro.bot", to: ["friend@example.test"], subject: "Hi", text: "Hello" })).rejects.toThrow("HTTP 502")
-  })
-
-  it("uses global fetch when no custom fetch is provided", async () => {
-    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({ success: true, result: { message_id: "g-1" } }))
-    const sender = cloudflareApiSender({ accountId: "acct-1", apiToken: "cf-tok", domain: "ouro.bot" })
-    expect(await sender.send({ from: "slugger@ouro.bot", to: ["a@b.test"], subject: "Hi", text: "Ok" })).toEqual({
-      provider: "cloudflare-email-sending",
-      messageId: "g-1",
-    })
-    spy.mockRestore()
   })
 })

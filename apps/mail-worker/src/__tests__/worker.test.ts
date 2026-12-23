@@ -45,9 +45,8 @@ describe("mail worker", () => {
     expect(setReject).toHaveBeenCalledWith("550 5.1.1 unknown recipient nobody@ouro.example.test")
   })
 
-  it("sends through the binding or the API, or not at all", () => {
+  it("sends through the binding, or not at all", () => {
     expect(services(setup({ SEND_EMAIL: { send: vi.fn() } })).outboundSender).toBeDefined()
-    expect(services(setup({ CLOUDFLARE_ACCOUNT_ID: "acct", CLOUDFLARE_EMAIL_API_TOKEN: "tok" })).outboundSender).toBeDefined()
     expect(services(setup()).outboundSender).toBeUndefined()
   })
 })
