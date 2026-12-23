@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  buildSenderPolicy,
   decryptStoredMailMessage,
   ensurePublicMailboxRegistry,
   type MailScreenerCandidate,
@@ -198,5 +199,60 @@ describe("receiveInboundMail", () => {
     const email = inbound(PLAIN)
     await expect(receiveInboundMail({ email, registry: registryWithKeys().registry, blobs })).rejects.toThrow("failed")
     expect(email.setReject).not.toHaveBeenCalled()
+  })
+})
+
+// The headers Cloudflare wrote on a real message sent through Cloudflare Email Sending on 2026-12-23.
+const BOUNCE = "b1aukkx4bgaqxqtypfic5hi6viaxdxq4rhlva3ozvssvnjeiukwa@cf-bounce.ouro.bot"
+const SENT_THROUGH_CLOUDFLARE = [
+  "ARC-Authentication-Results: i=1; mx.cloudflare.net;",
+  "\tdkim=pass header.d=ouro.bot header.s=cf-bounce header.b=Prcaf1CK;",
+  "\tdkim=pass header.d=cloudflare-email.net header.s=cf2024-1 header.b=KVAjOcUX;",
+  "\tdmarc=pass header.from=ouro.bot policy.dmarc=none;",
+  "\tspf=none (mx.cloudflare.net: no SPF records found for postmaster@a-bfj.cloudflare-email.net) smtp.helo=a-bfj.cloudflare-email.net;",
+  `\tspf=pass (mx.cloudflare.net: domain of ${BOUNCE} designates 104.30.0.159 as permitted sender) smtp.mailfrom=${BOUNCE};`,
+  "\tarc=none smtp.remote-ip=104.30.0.159;",
+  "\tdkim2=pass header.d=ouro.bot header.i=1",
+].join("\r\n")
+const verdicts = (results: string) => `ARC-Authentication-Results: i=1; mx.cloudflare.net; ${results}`
+
+describe("who sent it", () => {
+  const { registry } = registryWithKeys()
+
+  async function receive(headers: string[], from: string, letIn: string) {
+    registry.senderPolicies = [buildSenderPolicy({
+      agentId: "ada", scope: "native", match: { kind: "email", value: letIn }, action: "allow",
+      actor: { kind: "human", humanId: "ari" }, reason: "let in",
+    })]
+    const stored = await receiveInboundMail({ email: inbound(mime([...headers, "Subject: hi", "", "hi"]), { from }), registry, blobs: new MemoryBlobs() })
+    return [stored!.placement, stored!.envelope.mailFrom]
+  }
+
+  it("is the authenticated From address, not the one-time bounce address a sending service uses", async () => {
+    expect(await receive([SENT_THROUGH_CLOUDFLARE, "From: Scout <Scout@ouro.bot>"], BOUNCE, "scout@ouro.bot")).toEqual(["imbox", "scout@ouro.bot"])
+  })
+
+  it.each([
+    ["DMARC", "dmarc=pass header.from=mail.small.test policy.dmarc=none", BOUNCE],
+    ["DKIM signed by the From domain", "dkim=pass header.d=mail.small.test header.s=k; dmarc=none", BOUNCE],
+    ["DKIM signed by a parent of the From domain", "dkim=fail header.d=x.test; dkim=pass header.d=small.test; dmarc=none", BOUNCE],
+    ["SPF for the From domain", "dmarc=none; spf=none (no record) smtp.helo=mx.small.test; spf=pass (permitted) smtp.mailfrom=bo@mail.small.test; arc=none", "bo@mail.small.test"],
+  ])("believes the From line backed by %s", async (_how, results, from) => {
+    expect(await receive([verdicts(results), "From: ann@mail.small.test"], from, "ann@mail.small.test")).toEqual(["imbox", "ann@mail.small.test"])
+  })
+
+  it.each([
+    ["no verdicts", [], "ann@small.test"],
+    ["a pass for another domain", [verdicts("dkim=pass header.d=evil.test; dkim=pass header.d=notsmall.test; dmarc=pass header.from=evil.test; spf=pass (ok) smtp.mailfrom=a@evil.test")], "a@evil.test"],
+    ["SPF failing for the From domain", [verdicts("dmarc=none; spf=softfail (no) smtp.mailfrom=ann@small.test")], "ann@small.test"],
+    ["SPF passing only for the HELO name", [verdicts("dmarc=none; spf=pass (ok) smtp.helo=evil.test; spf=softfail (no) smtp.mailfrom=ann@small.test")], "ann@small.test"],
+    ["passes written into the bounce address", [verdicts('dmarc=none; spf=fail (domain of ";dkim=pass header.d=small.test;dmarc=pass header.from=small.test;spf=pass (ok) smtp.mailfrom="@small.test) smtp.mailfrom=x')], '";dkim=pass"@small.test'],
+    ["two From lines", [verdicts("dmarc=pass header.from=small.test"), "From: eve@small.test"], "a@evil.test"],
+  ])("keeps a From line backed by %s in Screener, marked unverified", async (_why, headers, from) => {
+    expect(await receive([...headers, "From: ann@small.test"], from, "ann@small.test")).toEqual(["screener", expect.stringMatching(/@\S+ \(unverified\)$/)])
+  })
+
+  it("names the bounce address when there is no From line", async () => {
+    expect(await receive([], "a@evil.test", "a@evil.test")).toEqual(["screener", "a@evil.test (unverified)"])
   })
 })

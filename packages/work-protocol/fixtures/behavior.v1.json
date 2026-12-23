@@ -631,6 +631,59 @@
         "dmarc": "pass",
         "arc": "none"
       }
+    },
+    {
+      "name": "unverified-sender-matches-no-policy",
+      "resolved": {
+        "address": "agent@mail.example.test",
+        "agentId": "example-agent",
+        "mailboxId": "mailbox_1",
+        "compartmentKind": "native",
+        "compartmentId": "mailbox_1",
+        "keyId": "k",
+        "publicKeyPem": "p",
+        "defaultPlacement": "screener"
+      },
+      "senderPolicies": [
+        {
+          "schemaVersion": 1,
+          "policyId": "p_thread",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "email",
+            "value": "friend@example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        },
+        {
+          "schemaVersion": 1,
+          "policyId": "p_domain",
+          "agentId": "example-agent",
+          "scope": "all",
+          "match": {
+            "kind": "domain",
+            "value": "example.test"
+          },
+          "action": "allow",
+          "actor": {
+            "kind": "system"
+          },
+          "reason": "r",
+          "createdAt": "2026-01-02T03:04:05.000Z"
+        }
+      ],
+      "sender": "friend@example.test (unverified)",
+      "expected": {
+        "placement": "screener",
+        "trustReason": "native agent mailbox sender needs screener decision",
+        "candidate": true
+      }
     }
   ],
   "normalizeMailAddress": {
