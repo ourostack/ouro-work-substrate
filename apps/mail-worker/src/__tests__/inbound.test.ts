@@ -246,6 +246,33 @@ describe("who sent it", () => {
     expect(await receive([verdicts(results), "From: ann@mail.small.test"], from, "ann@mail.small.test")).toEqual(["imbox", "ann@mail.small.test"])
   })
 
+  const BY_IDENTITY = verdicts("dkim=pass header.i=@mail.small.test header.s=k header.b=AAAA; dmarc=none")
+  it.each([
+    ["a subdomain of the From domain", [verdicts("dkim=pass header.d=mail.small.test header.s=k; dmarc=none")]],
+    ["the From domain, reported by its identity", [BY_IDENTITY, "DKIM-Signature: v=1; d=small.test; s=k;\r\n\ti=@mail.small.test; b=AA\r\n AA;"]],
+    ["the From domain, beside another signer's identity", [verdicts("dkim=pass header.i=x@evil.test; dkim=pass header.d=small.test; dmarc=none"), "DKIM-Signature: d=evil.test; i=x@evil.test; b=AA", "DKIM-Signature: d=small.test; b=AA"]],
+  ])("believes the From line signed by %s", async (_how, headers) => {
+    expect(await receive([...headers, "From: ann@small.test"], BOUNCE, "ann@small.test")).toEqual(["imbox", "ann@small.test"])
+  })
+
+  it("never takes one customer of a shared domain for another", async () => {
+    const signedBy = (domain: string) => receive([verdicts(`dkim=pass header.d=${domain}; dmarc=none`), "From: ann@shop.co.uk"], BOUNCE, "ann@shop.co.uk")
+    expect(await signedBy("evil.co.uk")).toEqual(["screener", "ann@shop.co.uk (unverified)"])
+    expect(await signedBy("co.uk")).toEqual(["screener", "ann@shop.co.uk (unverified)"])
+    expect(await signedBy("news.shop.co.uk")).toEqual(["imbox", "ann@shop.co.uk"])
+  })
+
+  it.each([
+    ["only another domain's signature", ["DKIM-Signature: d=evil.test; i=@mail.small.test; b=AA"]],
+    ["another domain's signature beside a forged one of its own", ["DKIM-Signature: d=small.test; i=@mail.small.test; b=AA", "DKIM-Signature: d=evil.test; i=@mail.small.test; b=AA"]],
+    ["a signature the parser doesn't reach", ["DKIM-Signature: d=small.test; i=@mail.small.test; b=AA", "X: y\n\nDKIM-Signature: d=evil.test; i=@mail.small.test; b=AA"]],
+    ["a signature with two domains", ["DKIM-Signature: d=evil.test; d=small.test; i=@mail.small.test; b=AA"]],
+    ["a signature with an encoded identity", ["DKIM-Signature: d=small.test; i=@mail.small.test; b=AA", "DKIM-Signature: d=evil.test; i==40mail.small.test; b=AA"]],
+    ["a signature with no domain", ["DKIM-Signature: i=@mail.small.test; b="]],
+  ])("keeps a From line backed by an identity with %s unverified", async (_why, headers) => {
+    expect(await receive(["From: ann@small.test", BY_IDENTITY, ...headers], "a@evil.test", "ann@small.test")).toEqual(["screener", "ann@small.test (unverified)"])
+  })
+
   it.each([
     ["no verdicts", [], "ann@small.test"],
     ["a pass for another domain", [verdicts("dkim=pass header.d=evil.test; dkim=pass header.d=notsmall.test; dmarc=pass header.from=evil.test; spf=pass (ok) smtp.mailfrom=a@evil.test")], "a@evil.test"],
