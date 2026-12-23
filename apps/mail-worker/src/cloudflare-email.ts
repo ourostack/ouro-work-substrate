@@ -1,5 +1,5 @@
-// Cloudflare Email Sending outbound adapter: sends native agent mail via Cloudflare Workers' `send_email` binding or
-// the Cloudflare Email Sending REST API. It verifies the whole domain, so a new `<agent>@<domain>` needs no setup.
+// Cloudflare Email Sending outbound adapter: sends native agent mail through the Worker's `send_email`
+// binding. It verifies the whole domain, so a new `<agent>@<domain>` needs no setup.
 import { logEvent } from "./log"
 
 export interface OutboundMailMessage {
@@ -79,46 +79,6 @@ export function cloudflareBindingSender(input: { binding: CloudflareSendEmailBin
       logEvent({
         event: "cloudflare_outbound_sent",
         message: "outbound mail sent via Cloudflare Email Sending binding",
-        meta: { from: message.from.trim().toLowerCase(), recipientCount: message.to.length, messageId },
-      })
-      return { provider: "cloudflare-email-sending", messageId }
-    },
-  }
-}
-
-export function cloudflareApiSender(input: { accountId: string; apiToken: string; domain: string; fetch?: typeof fetch }): OutboundMailSender {
-  const fetchImpl = input.fetch ?? fetch
-  const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/email/sending/send`
-  return {
-    async send(message) {
-      validateOutboundMessage(message, input.domain)
-      const response = await fetchImpl(endpoint, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${input.apiToken}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          from: message.from.trim().toLowerCase(),
-          to: message.to.map((addr) => addr.trim().toLowerCase()),
-          ...(message.cc?.length ? { cc: message.cc.map((addr) => addr.trim().toLowerCase()) } : {}),
-          ...(message.bcc?.length ? { bcc: message.bcc.map((addr) => addr.trim().toLowerCase()) } : {}),
-          ...(message.replyTo ? { reply_to: message.replyTo.trim().toLowerCase() } : {}),
-          subject: message.subject,
-          text: message.text,
-          ...(message.html ? { html: message.html } : {}),
-        }),
-      })
-      const payload = await response.json().catch(() => ({})) as { success?: boolean; result?: { message_id?: string }; errors?: Array<{ message?: string }> }
-      if (!response.ok || payload.success === false) {
-        const reason = payload.errors?.[0]?.message || `HTTP ${response.status}`
-        logEvent({ level: "error", event: "cloudflare_outbound_failed", message: "Cloudflare Email Sending API failed", meta: { reason } })
-        throw new Error(`Cloudflare Email Sending failed: ${reason}`)
-      }
-      const messageId = payload.result?.message_id || crypto.randomUUID()
-      logEvent({
-        event: "cloudflare_outbound_sent",
-        message: "outbound mail sent via Cloudflare Email Sending API",
         meta: { from: message.from.trim().toLowerCase(), recipientCount: message.to.length, messageId },
       })
       return { provider: "cloudflare-email-sending", messageId }

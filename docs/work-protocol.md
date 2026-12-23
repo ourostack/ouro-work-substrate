@@ -49,6 +49,9 @@ These hold in both languages and are asserted from `behavior.v1.json`:
   placed in `quarantine` before any sender policy is read, so a spoofed address cannot ride an allow policy into the
   imbox. SPF or DKIM failing alone is not a failure. Delegated mail arrives forwarded, which breaks SPF by design, so it
   keeps its grant's placement.
+- **Who sent it.** `envelope.mailFrom` holds the address in the From line when DMARC, or DKIM or SPF for its domain,
+  backs it, so a policy and a reply mean the person and not the one-time bounce address their service uses. Otherwise
+  the mail Worker marks the address `(unverified)`, which matches no email or domain policy, so it waits in the Screener.
 - **Policy order afterwards.** The first matching policy decides (`allow` is imbox, `discard` is discarded, `quarantine`
   is quarantine); else delegated mail keeps its grant's placement; else native mail goes to the Screener.
 - **Discarded is not deleted.** `discarded` and `quarantine` mail stay stored for audit and recovery.

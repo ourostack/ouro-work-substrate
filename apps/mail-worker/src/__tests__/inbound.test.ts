@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  buildSenderPolicy,
   decryptStoredMailMessage,
   ensurePublicMailboxRegistry,
   type MailScreenerCandidate,
@@ -119,6 +120,11 @@ describe("parseInboundMail", () => {
     expect(parsed.authentication).toBeUndefined()
   })
 
+  it("leaves out addresses it can't read instead of refusing the mail", async () => {
+    const parsed = await parseInboundMail(mime(["From: ann@localhost", "To: root@localhost, bo@example.test", "Cc: ann@@example.test", "", "hi"]))
+    expect(parsed.privateEnvelope).toMatchObject({ from: [], to: ["bo@example.test"], cc: [] })
+  })
+
   it("falls back to the subject, then a placeholder, for the snippet", async () => {
     expect((await parseInboundMail(mime(["Subject: Only a subject", "", ""]))).privateEnvelope.snippet).toBe("Only a subject")
     const bare = await parseInboundMail(mime(["To: undisclosed-recipients:;, Nobody <>", "", ""]))
@@ -198,5 +204,71 @@ describe("receiveInboundMail", () => {
     const email = inbound(PLAIN)
     await expect(receiveInboundMail({ email, registry: registryWithKeys().registry, blobs })).rejects.toThrow("failed")
     expect(email.setReject).not.toHaveBeenCalled()
+  })
+})
+
+// The headers Cloudflare wrote on a real message sent through Cloudflare Email Sending on 2026-12-23.
+const BOUNCE = "b1aukkx4bgaqxqtypfic5hi6viaxdxq4rhlva3ozvssvnjeiukwa@cf-bounce.ouro.bot"
+const SENT_THROUGH_CLOUDFLARE = [
+  "ARC-Authentication-Results: i=1; mx.cloudflare.net;",
+  "\tdkim=pass header.d=ouro.bot header.s=cf-bounce header.b=Prcaf1CK;",
+  "\tdkim=pass header.d=cloudflare-email.net header.s=cf2024-1 header.b=KVAjOcUX;",
+  "\tdmarc=pass header.from=ouro.bot policy.dmarc=none;",
+  "\tspf=none (mx.cloudflare.net: no SPF records found for postmaster@a-bfj.cloudflare-email.net) smtp.helo=a-bfj.cloudflare-email.net;",
+  `\tspf=pass (mx.cloudflare.net: domain of ${BOUNCE} designates 104.30.0.159 as permitted sender) smtp.mailfrom=${BOUNCE};`,
+  "\tarc=none smtp.remote-ip=104.30.0.159;",
+  "\tdkim2=pass header.d=ouro.bot header.i=1",
+].join("\r\n")
+const verdicts = (results: string) => `ARC-Authentication-Results: i=1; mx.cloudflare.net; ${results}`
+
+describe("who sent it", () => {
+  const { registry } = registryWithKeys()
+
+  async function receive(headers: string[], from: string, letIn: string) {
+    registry.senderPolicies = [buildSenderPolicy({
+      agentId: "ada", scope: "native", match: { kind: "email", value: letIn }, action: "allow",
+      actor: { kind: "human", humanId: "ari" }, reason: "let in",
+    })]
+    const stored = await receiveInboundMail({ email: inbound(mime([...headers, "Subject: hi", "", "hi"]), { from }), registry, blobs: new MemoryBlobs() })
+    return [stored!.placement, stored!.envelope.mailFrom]
+  }
+
+  it("is the authenticated From address, not the one-time bounce address a sending service uses", async () => {
+    expect(await receive([SENT_THROUGH_CLOUDFLARE, "From: Scout <Scout@ouro.bot>"], BOUNCE, "scout@ouro.bot")).toEqual(["imbox", "scout@ouro.bot"])
+  })
+
+  it.each([
+    ["DMARC", "dmarc=pass header.from=mail.small.test policy.dmarc=none", BOUNCE],
+    ["DKIM signed by the From domain", "dkim=pass header.d=mail.small.test header.s=k; dmarc=none", BOUNCE],
+    ["DKIM signed by a parent of the From domain", "dkim=fail header.d=x.test; dkim=pass header.d=small.test; dmarc=none", BOUNCE],
+    ["SPF for the From domain", "dmarc=none; spf=none (no record) smtp.helo=mx.small.test; spf=pass (permitted) smtp.mailfrom=bo@mail.small.test; arc=none", "bo@mail.small.test"],
+  ])("believes the From line backed by %s", async (_how, results, from) => {
+    expect(await receive([verdicts(results), "From: ann@mail.small.test"], from, "ann@mail.small.test")).toEqual(["imbox", "ann@mail.small.test"])
+  })
+
+  it.each([
+    ["no verdicts", [], "ann@small.test"],
+    ["a pass for another domain", [verdicts("dkim=pass header.d=evil.test; dkim=pass header.d=notsmall.test; dmarc=pass header.from=evil.test; spf=pass (ok) smtp.mailfrom=a@evil.test")], "a@evil.test"],
+    ["SPF failing for the From domain", [verdicts("dmarc=none; spf=softfail (no) smtp.mailfrom=ann@small.test")], "ann@small.test"],
+    ["SPF passing only for the HELO name", [verdicts("dmarc=none; spf=pass (ok) smtp.helo=evil.test; spf=softfail (no) smtp.mailfrom=ann@small.test")], "ann@small.test"],
+    ["passes written into the bounce address", [verdicts('dmarc=none; spf=fail (domain of ";dkim=pass header.d=small.test;dmarc=pass header.from=small.test;spf=pass (ok) smtp.mailfrom="@small.test) smtp.mailfrom=x')], '";dkim=pass"@small.test'],
+    ["a pass smuggled in through an encoded DKIM identity", [verdicts("dkim=neutral (body hash did not verify) header.i=x; dkim=pass header.d=small.test; y@evil.test header.s=k; dmarc=none"), "DKIM-Signature: v=1; a=rsa-sha256; d=evil.test; s=k; i=x=3B=20dkim=3Dpass=20header.d=3Dsmall.test=3B=20y@evil.test; b=AAAA"], "a@evil.test"],
+    ["the same smuggled pass, quoted", [verdicts('dkim=neutral (body hash did not verify) header.i="x; dkim=pass header.d=small.test; y@evil.test" header.s=k; dmarc=none'), "DKIM-Signature: v=1; a=rsa-sha256; d=evil.test; s=k; i=x=3B=20dkim=3Dpass=20header.d=3Dsmall.test=3B=20y@evil.test; b=AAAA"], "a@evil.test"],
+    ["a smuggled DMARC pass", [verdicts("dkim=pass header.i=x; dmarc=pass header.from=small.test; y@evil.test header.s=k; dmarc=none header.from=small.test")], "a@evil.test"],
+    ["a smuggled DKIM pass whose header the parser never reaches", [verdicts("dkim=pass header.i=x; dkim=pass header.d=small.test; y@evil.test header.s=k; dmarc=none header.from=small.test")], "a@evil.test"],
+    ["a pass written into the From domain of a third-party DKIM result", [verdicts("dkim-atps=pass header.d=evil.test header.s=k header.from=ann@small.test ; dkim=pass header.d=small.test; @evil.test; dmarc=none header.from=small.test")], "a@evil.test"],
+    ["a pass written into the From domain", [verdicts("dmarc=none header.from=small.test ; dkim=pass header.d=small.test; policy.dmarc=none")], "a@evil.test"],
+    ["a DMARC pass written into the HELO name", [verdicts("spf=none (none) smtp.helo=x; dmarc=pass header.from=small.test; dkim=pass header.d=small.test; spf=fail (no) smtp.mailfrom=a@evil.test; dmarc=none header.from=small.test")], "a@evil.test"],
+    ["a DKIM pass written into the HELO name when DMARC gave no result", [verdicts("spf=none (none) smtp.helo=x; dkim=pass header.d=small.test; dmarc=none; spf=fail (no) smtp.mailfrom=a@evil.test")], "a@evil.test"],
+    ["a signing domain that only starts with it", [verdicts("dkim=pass header.d=small.test!.evil.test header.s=k; dkim=pass header.d=small.test\u00a0.evil.test; dmarc=none")], "a@evil.test"],
+    ["a DKIM identity, which the signer picks freely", [verdicts("dkim=pass header.i=@small.test header.s=k; dmarc=none")], "a@evil.test"],
+    ["a pass inside another result", [verdicts("dkim=fail header.s=x dkim=pass header.d=small.test; dmarc=none")], "a@evil.test"],
+    ["two From lines", [verdicts("dmarc=pass header.from=small.test"), "From: eve@small.test"], "a@evil.test"],
+  ])("keeps a From line backed by %s in Screener, marked unverified", async (_why, headers, from) => {
+    expect(await receive([...headers, "From: ann@small.test"], from, "ann@small.test")).toEqual(["screener", expect.stringMatching(/@\S+ \(unverified\)$/)])
+  })
+
+  it("names the bounce address when there is no From line", async () => {
+    expect(await receive([], "a@evil.test", "a@evil.test")).toEqual(["screener", "a@evil.test (unverified)"])
   })
 })

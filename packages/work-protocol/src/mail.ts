@@ -1162,7 +1162,12 @@ function policyScopeApplies(policy: MailSenderPolicyRecord, resolved: ResolvedMa
 }
 
 function policyMatchApplies(policy: MailSenderPolicyRecord, sender: string, resolved: ResolvedMailAddress): boolean {
-  const normalizedSender = sender.trim() ? normalizeMailAddress(sender) : ""
+  let normalizedSender = ""
+  try {
+    normalizedSender = normalizeMailAddress(sender)
+  } catch {
+    // Not an address, such as one ingress marked `(unverified)`: no email or domain policy matches it.
+  }
   if (policy.match.kind === "source") return resolved.source === policy.match.value
   if (policy.match.kind === "email") return normalizedSender === normalizeMailAddress(policy.match.value)
   if (policy.match.kind === "domain") {
