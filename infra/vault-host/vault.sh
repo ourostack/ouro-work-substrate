@@ -15,7 +15,7 @@ umask 077
 FAR=/mnt/cache/appdata/ouro-vault
 if [ "$(uname)" = Darwin ]; then
   ME=ouroboros-host ROOT="$HOME/ouro-vault-stack"
-  export DOCKER_CONTEXT=colima-ouro-vault
+  export DOCKER_HOST="unix://$HOME/.colima/ouro-vault/docker.sock"
 else
   ME=sanctuary ROOT=$FAR
 fi
@@ -201,8 +201,22 @@ SQL
     [ "$there" = f ] || sql vaultwarden <<< "SELECT uuid, updated_at FROM ciphers WHERE updated_at >= to_timestamp('$2', 'YYYYMMDDHH24MISS')::timestamp ORDER BY 2"
     ;;
 
-  vm)
-    docker version >/dev/null 2>&1 || colima start ouro-vault --cpus 2 --memory 2 --disk 10 --vm-type vz --mount-type virtiofs --activate=false
+  vm) # starts the VM, or restarts one whose Docker this Mac can't reach, as when Lima's network process has died
+    docker_up() { # tries. A busy Mac gets 10 seconds for each; when the network is dead they fail at once.
+      for _ in $(seq "$1"); do
+        ! curl -sf -o /dev/null -m 10 --unix-socket "${DOCKER_HOST#unix://}" http://docker/_ping || return 0
+        sleep 1
+      done
+      return 1
+    }
+    # Two repairs at once break each other, so the oldest run repairs and the others wait for it.
+    until docker_up 1 || [ "$(pgrep -aof '^([^ ]*/)?bash [^ ]*vault\.sh vm$')" = $$ ]; do :; done
+    if grep -q '^ouro-vault  *Running' <<< "$(colima list)" && ! docker_up 60; then
+      say "the VM runs, but its Docker can't be reached, so it's being restarted"
+      # Presses the VM's power button, which needs no network. `colima stop` can wait forever on ssh first.
+      LIMA_HOME="$HOME/.colima/_lima" timeout 60 limactl stop colima-ouro-vault || true
+    fi
+    docker_up 1 || colima start ouro-vault --cpus 2 --memory 2 --disk 10 --vm-type vz --mount-type virtiofs --activate=false
     for _ in $(seq 60); do ! docker exec ouro-vault-db pg_isready -q -U vaultwarden 2>/dev/null || break; sleep 1; done
     ;;
   tick) # makes this Mac serve if it has the newest vault, and stops the side that hasn't. It never starts sanctuary's.
