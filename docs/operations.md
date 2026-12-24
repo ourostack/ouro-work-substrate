@@ -96,7 +96,7 @@ Healthy means both return `ok: true`, `ouro-mail` reports `"storage": "cloudflar
 GitHub repository secrets:
 
 - `MAIL_CONTROL_ADMIN_TOKEN`: used by `.github/workflows/mx-probe.yml` for `POST /v1/outbound/send` and `GET /v1/blobs`.
-- `CLOUDFLARE_API_TOKEN` (when configured): used by `.github/workflows/deploy-cloudflare.yml` to deploy Workers on `main`. Without it, the workflow verifies all Worker bundles with `--dry-run`.
+- `CLOUDFLARE_API_TOKEN`: used by `.github/workflows/deploy-cloudflare.yml` to deploy Workers on `main`. Without it, the workflow fails and nothing is deployed.
 
 Cloudflare Worker secrets (set with `wrangler secret put` on each Worker):
 
