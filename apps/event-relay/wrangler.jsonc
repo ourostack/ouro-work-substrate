@@ -1,5 +1,5 @@
 // The Ouro event relay. GitHub and App Store Connect send webhooks here; each agent's daemon pulls them.
-// One SQLite-backed Durable Object per agent holds its events until the daemon acknowledges them.
+// One SQLite-backed Durable Object per agent keeps its events for the daemon on each of its Macs.
 // Secret, set by deploy-cloudflare.yml from the GitHub secret of the same name: EVENTS_ADMIN_TOKEN.
 // Deploy and rollback: docs/operations.md. Contract: docs/event-relay.md.
 {

@@ -1,8 +1,10 @@
 # Event Relay
 
-`ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and holds them until each agent's daemon pulls them. A Mac sleeps and a daemon restarts, so nothing is lost while it is away: an event stays until the daemon acknowledges it, up to 14 days or 10,000 events per agent, oldest dropped first.
+`ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and keeps them for the agent's daemon to pull. An agent can run on several Macs with one pull token, and each Mac's daemon keeps a cursor of its own, so a Mac that slept or was off still gets every event the others already took. An event is kept for 14 days, or until 300,000 newer ones have come in for that agent. A pull never deletes one.
 
-Each agent has one SQLite-backed Durable Object (`AgentEvents`). It holds the agent's webhook secrets, the SHA-256 of its pull token, and its queued events. Agent names match `^[a-z0-9][a-z0-9-]{0,62}$`.
+In December 2026 Slugger got about 25,000 events a day of 14 KB each, nearly all GitHub's, so the count is about 12 days and 4 GB. A Durable Object holds [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/), and a full one refuses webhooks, so work out the size again before raising the count.
+
+Each agent has one SQLite-backed Durable Object (`AgentEvents`). It holds the agent's webhook secrets, the SHA-256 of its pull token, and its events. Agent names match `^[a-z0-9][a-z0-9-]{0,62}$`.
 
 Base URL: `https://events.ouro.bot` (also `https://ouro-event-relay.<account>.workers.dev`).
 
@@ -32,7 +34,7 @@ A missing or wrong admin token is 401. If the Worker has no `EVENTS_ADMIN_TOKEN`
 
 A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?app=Anyhoo`, because an App Store Connect payload doesn't name its app. The first 8 are stored on the event as `query`, keys and values cut to 64 characters; the signature still covers only the body.
 
-An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id seen in the last 14 days is a duplicate: 202, not stored again.
+An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id whose event is still kept is a duplicate: 202, not stored again.
 
 GitHub webhooks are never made by hand either. `scripts/github-hooks.ts` holds the events we ask for (`EVENTS`) and gives them to every unarchived repository of ours in ourostack and spoonjoy, and to each of Ari's own that already has a webhook. GitHub sends nothing for an event a webhook doesn't list, and nothing records the gap: on 2026-12-22 a monitor missed `issues opened` on ouro-ui#6927 because `issues` was added to that webhook 62 seconds later. If an event never arrives, read the webhook's `events` and `updated_at`, then its delivery log (`gh api repos/<owner>/<repo>/hooks/<id>/deliveries`). A 500 there with "context deadline exceeded" means the relay took over 10 seconds to answer, not that the event was lost: look for it in the agent's events log first. To add an event or cover a new repository, run on Slugger's Mac, with an account that administers the repositories:
 
@@ -46,13 +48,13 @@ App Store Connect webhooks are never made by hand. `.github/workflows/appstore-h
 
 ### Pull
 
-`GET /v1/events/:agent?after=<seq>&wait=<0..50>` with `Authorization: Bearer <pull token>`. It deletes events with `seq <= after` (the acknowledgement), then answers
+`GET /v1/events/:agent?after=<seq>&wait=<0..50>` with `Authorization: Bearer <pull token>`. It answers with the events whose `seq` is over `after`:
 
 ```json
 { "events": [{ "seq": 1, "id": "…", "source": "github", "type": "ping", "received_at_ms": 0, "query": {}, "payload": {} }], "cursor": 1 }
 ```
 
-`cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows. A wrong token is 401.
+`cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows. A reader that sends no `after` gets every event still kept, some of them days old, so tell new from old by `received_at_ms`. A wrong token is 401.
 
 ### Health
 
