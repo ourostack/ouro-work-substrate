@@ -45,7 +45,7 @@ GH_TOKEN=$(gh auth token) HOOK_SECRET=$(jq -r .github ~/AgentBundles/slugger.our
     console.log("changed:", await wireGithubHooks(process.env.GH_TOKEN, process.env.HOOK_SECRET))'
 ```
 
-App Store Connect webhooks are never made by hand. `.github/workflows/appstore-hooks.yml` runs `scripts/appstore-hooks.ts` daily, which gives every app on the team a webhook for each agent in its `AGENTS` list. A new webhook is followed by one `appStoreVersionState` event per platform with the state now, because Apple sends only later changes. To add an agent, register it (above), add it to `AGENTS`, and set `senses.events` in its `agent.json`.
+App Store Connect webhooks are never made by hand. `.github/workflows/appstore-hooks.yml` runs `scripts/appstore-hooks.ts` daily, which gives every app on the team a webhook for each agent in its `AGENTS` list. A new webhook is followed by one `appStoreVersionState` event per platform with the state now, because Apple sends only later changes. `EVENT_TYPES` there is what each webhook asks for: version and build states, and testers' TestFlight feedback. A feedback event holds only an id, so the agent asks Apple for the words and pictures; none of it passes through the relay. Apple has no webhook for App Store reviews. To add an agent, register it (above), add it to `AGENTS`, and set `senses.events` in its `agent.json`.
 
 ### Pull
 
