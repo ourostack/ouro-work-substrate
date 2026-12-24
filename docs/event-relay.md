@@ -2,7 +2,7 @@
 
 `ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and keeps them for the agent's daemon to pull. An agent can run on several Macs with one pull token, and each Mac's daemon keeps a cursor of its own, so a Mac that slept or was off still gets every event the others already took. An event is kept for 14 days. GitHub's also go once 300,000 newer events have come in for that agent, so GitHub's traffic never pushes out an App Store event. A pull never deletes one.
 
-In December 2026 Slugger got 25,000 to 32,000 events a day of about 14 KB each, nearly all GitHub's, so the count is 9 days or more and 4 GB. A Durable Object holds [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/), and a full one refuses webhooks, so work out the size again before raising the count.
+In December 2026 Slugger got 25,000 to 32,000 events a day of about 14 KB each, nearly all GitHub's, so the count is 9 days or more and about 4.5 GB. A Durable Object holds [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/), and a full one refuses webhooks, so work out the size again before raising the count.
 
 Each agent has one SQLite-backed Durable Object (`AgentEvents`). It holds the agent's webhook secrets, the SHA-256 of its pull token, and its events. Agent names match `^[a-z0-9][a-z0-9-]{0,62}$`.
 

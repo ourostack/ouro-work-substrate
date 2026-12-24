@@ -31,7 +31,7 @@ export interface EventLogLimits {
 }
 
 export const DEFAULT_LIMITS: EventLogLimits = {
-  // 9 days or more of Slugger's events in December 2026 (up to 32,000 a day, 14 KB each): 4 GB of the 10 GB a Durable Object holds.
+  // 9 days or more of Slugger's events in December 2026 (up to 32,000 a day, 14 KB each): 4.5 GB of the 10 GB a Durable Object holds.
   maxEvents: 300_000,
   maxAgeMs: 14 * 24 * 60 * 60 * 1000,
   maxPullBytes: 8 * 1024 * 1024,
