@@ -7,12 +7,7 @@ import { AgentEventsHandler, createEventRelayWorker, hookQuery, MAX_BODY_BYTES, 
 /** Cloudflare's SqlStorage shape over an in-memory SQLite database. */
 function memorySql(): SqlLike {
   const db = new DatabaseSync(":memory:")
-  return {
-    exec(query: string, ...bindings: unknown[]) {
-      const rows = db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[]
-      return { toArray: () => rows }
-    },
-  }
+  return { exec: (query, ...bindings) => db.prepare(query).all(...(bindings as never[])) as Record<string, unknown>[] }
 }
 
 const BASE = "https://events.example.test"
@@ -153,7 +148,7 @@ describe("event relay", () => {
 
     const acked = (await (await pull("slugger", "?after=2")).json()) as { events: unknown[]; cursor: number }
     expect(acked).toEqual({ events: [], cursor: 2 })
-    // Redelivery after the ack is still a duplicate, and seq keeps climbing.
+    // Redelivery after the pull is still a duplicate, and seq keeps climbing.
     expect(await (await call("/v1/hooks/slugger/github", github(body, "gh"))).json()).toMatchObject({ duplicate: true })
     expect(await (await call("/v1/hooks/slugger/github", github(body, "gh", { "x-github-delivery": "d2" }))).json()).toMatchObject({ seq: 3 })
   })
@@ -241,6 +236,57 @@ describe("event relay", () => {
     expect(objects.get("slugger")!.log.waiting).toBe(0)
   })
 
+  it("serves a reader that was away every event another reader already took", async () => {
+    const { register, call, pull } = relay()
+    await register("slugger", { pull_token_sha256: PULL_SHA, secrets: { github: "gh" } })
+    const deliver = (id: string) => call("/v1/hooks/slugger/github", github("{}", "gh", { "x-github-delivery": id }))
+    const ids = async (after: number) =>
+      ((await (await pull("slugger", `?after=${after}`)).json()) as { events: { id: string }[] }).events.map((event) => event.id)
+    await deliver("a")
+    expect(await ids(0)).toEqual(["a"]) // Both readers have "a"; then one goes away.
+    await deliver("b")
+    expect(await ids(1)).toEqual(["b"])
+    await deliver("c")
+    expect(await ids(2)).toEqual(["c"])
+    expect(await ids(3)).toEqual([])
+    expect(await ids(1)).toEqual(["b", "c"])
+    expect(await ids(0)).toEqual(["a", "b", "c"]) // A reader with no cursor gets all that is kept.
+  })
+
+  it("keeps an App Store event through a flood of GitHub's, and a returning reader can count what it missed", async () => {
+    const log = new EventLog(memorySql(), () => 1, { ...DEFAULT_LIMITS, maxEvents: 10_000 })
+    log.register({ pullTokenSha256: PULL_SHA, secrets: { github: "gh", appstore: "as" } })
+    const body = new TextEncoder().encode(JSON.stringify({ data: { type: "appStoreVersionAppVersionStateUpdated", id: "apple" } }))
+    const github = new Headers({ "x-hub-signature-256": `sha256=${createHmac("sha256", "gh").update(body).digest("hex")}` })
+    const apple = new Headers({ "x-apple-signature": `hmacsha256=${createHmac("sha256", "as").update(body).digest("hex")}` })
+    log.accept({ source: "github", body, headers: github })
+    let after = (await log.pull(0, 0)).cursor // The reader goes away here.
+    for (let i = 0; i < 20; i++) log.accept({ source: "github", body, headers: github })
+    log.accept({ source: "appstore", body, headers: apple })
+    for (let i = 0; i < 10_005; i++) log.accept({ source: "github", body, headers: github })
+
+    const heard: string[] = []
+    let missed = 0
+    for (;;) {
+      const { events, cursor } = await log.pull(after, 0)
+      if (events.length === 0) break
+      missed += cursor - after - events.length
+      heard.push(...events.map((event) => event.source))
+      after = cursor
+    }
+    expect(heard.filter((source) => source === "appstore")).toHaveLength(1)
+    expect(heard).toHaveLength(10_001)
+    expect(missed).toBe(25)
+  })
+
+  it("finds old events and repeated ids without reading the whole log", () => {
+    const sql = memorySql()
+    new EventLog(sql)
+    const plan = (query: string) => [...sql.exec(`EXPLAIN QUERY PLAN ${query}`)].map((row) => String(row.detail)).join()
+    expect(plan("DELETE FROM events WHERE received_at_ms < 1")).toMatch(/USING .*INDEX/)
+    expect(plan("SELECT 1 FROM events WHERE id = 'a' AND source = 'github'")).toMatch(/USING .*INDEX/)
+  })
+
   it("keeps at most the newest events for at most the retention window", async () => {
     let now = 1_000
     const log = new EventLog(memorySql(), () => now, { maxEvents: 3, maxAgeMs: 100, maxPullBytes: 10 })
@@ -265,7 +311,7 @@ describe("event relay", () => {
     expect((await log.pull(0, 0)).events.map((event) => event.id)).toEqual(["a"])
     expect((await log.pull(5, 0)).events.map((event) => event.id)).toEqual(["big"])
     expect(log.pullTokenMatches(PULL)).toBe(true)
-    expect(DEFAULT_LIMITS).toMatchObject({ maxEvents: 10_000, maxAgeMs: 14 * 24 * 60 * 60 * 1000 })
+    expect(DEFAULT_LIMITS).toMatchObject({ maxEvents: 300_000, maxAgeMs: 14 * 24 * 60 * 60 * 1000 })
   })
 
   it("rejects pull tokens for an unregistered log and reports unexpected failures as 500", async () => {

@@ -1,10 +1,10 @@
-// One agent's event log, kept in its Durable Object's SQLite storage. Webhooks append; the agent's daemon pulls,
-// and each pull acknowledges (deletes) everything up to the cursor it sends.
+// One agent's event log, kept in its Durable Object's SQLite storage. Webhooks append; the agent's daemon on
+// each of its Macs pulls from a cursor of its own. A pull deletes nothing another Mac may still need: only age and count do.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto"
 
 /** The part of Cloudflare's `SqlStorage` this log uses. */
 export interface SqlLike {
-  exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] }
+  exec(query: string, ...bindings: unknown[]): Iterable<Record<string, unknown>>
 }
 
 export type EventSource = "github" | "appstore"
@@ -22,16 +22,17 @@ export interface RelayedEvent {
 }
 
 export interface EventLogLimits {
-  /** Most events kept per agent; the oldest go first. */
+  /** Most of the newest events GitHub's may be among to be kept. App Store events, a few a day, go only by age. */
   maxEvents: number
-  /** Oldest event kept, in milliseconds. Delivery ids are remembered this long for dedupe. */
+  /** Oldest event kept, in milliseconds. A delivery id is a duplicate while its event is kept. */
   maxAgeMs: number
   /** Payload bytes one pull returns before it stops (it always returns at least one event). */
   maxPullBytes: number
 }
 
 export const DEFAULT_LIMITS: EventLogLimits = {
-  maxEvents: 10_000,
+  // 9 days or more of Slugger's events in December 2026 (up to 32,000 a day, 14 KB each): 4.5 GB of the 10 GB a Durable Object holds.
+  maxEvents: 300_000,
   maxAgeMs: 14 * 24 * 60 * 60 * 1000,
   maxPullBytes: 8 * 1024 * 1024,
 }
@@ -129,13 +130,13 @@ export class EventLog {
     sql.exec(
       "CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, id TEXT NOT NULL, source TEXT NOT NULL, type TEXT NOT NULL, received_at_ms INTEGER NOT NULL, query TEXT NOT NULL, payload TEXT NOT NULL)",
     )
-    sql.exec(
-      "CREATE TABLE IF NOT EXISTS seen (source TEXT NOT NULL, id TEXT NOT NULL, received_at_ms INTEGER NOT NULL, PRIMARY KEY (source, id))",
-    )
+    sql.exec("DROP TABLE IF EXISTS seen") // Delivery ids, from when a pull deleted events; the kept events hold them now.
+    sql.exec("CREATE INDEX IF NOT EXISTS events_by_age ON events (received_at_ms)")
+    sql.exec("CREATE INDEX IF NOT EXISTS events_by_id ON events (id, source)")
   }
 
   private meta(key: string): string | undefined {
-    const row = this.sql.exec("SELECT v FROM meta WHERE k = ?", key).toArray()[0]
+    const [row] = this.sql.exec("SELECT v FROM meta WHERE k = ?", key)
     return row ? String(row.v) : undefined
   }
 
@@ -184,9 +185,8 @@ export class EventLog {
     const now = this.now()
     this.prune(now)
     if (deliveryId !== undefined) {
-      const seen = this.sql.exec("SELECT 1 FROM seen WHERE source = ? AND id = ?", hook.source, deliveryId).toArray()
-      if (seen.length > 0) return { seq: 0, id: deliveryId, type, duplicate: true }
-      this.sql.exec("INSERT INTO seen (source, id, received_at_ms) VALUES (?, ?, ?)", hook.source, deliveryId, now)
+      const [kept] = this.sql.exec("SELECT 1 FROM events WHERE id = ? AND source = ?", deliveryId, hook.source)
+      if (kept) return { seq: 0, id: deliveryId, type, duplicate: true }
     }
     const seq = Number(this.meta("next_seq") ?? "1")
     this.setMeta("next_seq", String(seq + 1))
@@ -201,20 +201,17 @@ export class EventLog {
       JSON.stringify(hook.query ?? {}),
       JSON.stringify(payload),
     )
-    this.sql.exec("DELETE FROM events WHERE seq <= ?", seq - this.limits.maxEvents)
+    this.sql.exec("DELETE FROM events WHERE seq <= ? AND source = 'github'", seq - this.limits.maxEvents)
     for (const wake of [...this.waiters]) wake()
     return { seq, id, type, duplicate: false }
   }
 
   private prune(now: number): void {
-    const cutoff = now - this.limits.maxAgeMs
-    this.sql.exec("DELETE FROM events WHERE received_at_ms < ?", cutoff)
-    this.sql.exec("DELETE FROM seen WHERE received_at_ms < ?", cutoff)
+    this.sql.exec("DELETE FROM events WHERE received_at_ms < ?", now - this.limits.maxAgeMs)
   }
 
-  /** Acknowledges events up to `after`, then returns what follows, holding up to `waitMs` for one to arrive. */
+  /** Returns the events after `after`, holding up to `waitMs` for one to arrive. */
   async pull(after: number, waitMs: number): Promise<{ events: RelayedEvent[]; cursor: number }> {
-    this.sql.exec("DELETE FROM events WHERE seq <= ?", after)
     this.prune(this.now())
     let events = this.list(after)
     if (events.length === 0 && waitMs > 0) {
@@ -234,9 +231,8 @@ export class EventLog {
   }
 
   private list(after: number): RelayedEvent[] {
-    const rows = this.sql
-      .exec("SELECT seq, id, source, type, received_at_ms, query, payload FROM events WHERE seq > ? ORDER BY seq LIMIT 1000", after)
-      .toArray()
+    // Read row by row, so a long log is never in memory whole.
+    const rows = this.sql.exec("SELECT seq, id, source, type, received_at_ms, query, payload FROM events WHERE seq > ? ORDER BY seq LIMIT 1000", after)
     const events: RelayedEvent[] = []
     let bytes = 0
     for (const row of rows) {

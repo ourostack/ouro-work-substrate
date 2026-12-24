@@ -124,6 +124,8 @@ gh workflow run deploy-cloudflare.yml --repo ourostack/ouro-work-substrate
 
 Or deploy a single Worker directly from an authenticated operator machine with `npx wrangler@4.170.0 deploy --config <path>`.
 
+Fix `ouro-event-relay` forward; don't roll it back past December 24, 2026. The versions before that delete an event as soon as one Mac has pulled it, and keep only the newest 10,000, so a Mac that is behind would lose the rest.
+
 ## DNS Workflow Binding
 
 DNS changes for production mail are run from explicit non-secret workflow binding files. A binding names the `domain`, the provider `driver`, the `credentialItem` path in the owning agent vault, a resource allowlist, desired records, certificate handling, and where to write audit artifacts. It is run config, not a new secret category.
