@@ -253,6 +253,32 @@ describe("event relay", () => {
     expect(await ids(0)).toEqual(["a", "b", "c"]) // A reader with no cursor gets all that is kept.
   })
 
+  it("keeps an App Store event through a flood of GitHub's, and a returning reader can count what it missed", async () => {
+    const log = new EventLog(memorySql(), () => 1, { ...DEFAULT_LIMITS, maxEvents: 10_000 })
+    log.register({ pullTokenSha256: PULL_SHA, secrets: { github: "gh", appstore: "as" } })
+    const body = new TextEncoder().encode(JSON.stringify({ data: { type: "appStoreVersionAppVersionStateUpdated", id: "apple" } }))
+    const github = new Headers({ "x-hub-signature-256": `sha256=${createHmac("sha256", "gh").update(body).digest("hex")}` })
+    const apple = new Headers({ "x-apple-signature": `hmacsha256=${createHmac("sha256", "as").update(body).digest("hex")}` })
+    log.accept({ source: "github", body, headers: github })
+    let after = (await log.pull(0, 0)).cursor // The reader goes away here.
+    for (let i = 0; i < 20; i++) log.accept({ source: "github", body, headers: github })
+    log.accept({ source: "appstore", body, headers: apple })
+    for (let i = 0; i < 10_005; i++) log.accept({ source: "github", body, headers: github })
+
+    const heard: string[] = []
+    let missed = 0
+    for (;;) {
+      const { events, cursor } = await log.pull(after, 0)
+      if (events.length === 0) break
+      missed += cursor - after - events.length
+      heard.push(...events.map((event) => event.source))
+      after = cursor
+    }
+    expect(heard.filter((source) => source === "appstore")).toHaveLength(1)
+    expect(heard).toHaveLength(10_001)
+    expect(missed).toBe(25)
+  })
+
   it("finds old events and repeated ids without reading the whole log", () => {
     const sql = memorySql()
     new EventLog(sql)

@@ -22,7 +22,7 @@ export interface RelayedEvent {
 }
 
 export interface EventLogLimits {
-  /** Most events kept per agent; the oldest go first. */
+  /** Most of the newest events GitHub's may be among to be kept. App Store events, a few a day, go only by age. */
   maxEvents: number
   /** Oldest event kept, in milliseconds. A delivery id is a duplicate while its event is kept. */
   maxAgeMs: number
@@ -31,7 +31,7 @@ export interface EventLogLimits {
 }
 
 export const DEFAULT_LIMITS: EventLogLimits = {
-  // About 12 days of Slugger's events in December 2026 (25,000 a day, 14 KB each): 4 GB of the 10 GB a Durable Object holds.
+  // 9 days or more of Slugger's events in December 2026 (up to 32,000 a day, 14 KB each): 4 GB of the 10 GB a Durable Object holds.
   maxEvents: 300_000,
   maxAgeMs: 14 * 24 * 60 * 60 * 1000,
   maxPullBytes: 8 * 1024 * 1024,
@@ -201,7 +201,7 @@ export class EventLog {
       JSON.stringify(hook.query ?? {}),
       JSON.stringify(payload),
     )
-    this.sql.exec("DELETE FROM events WHERE seq <= ?", seq - this.limits.maxEvents)
+    this.sql.exec("DELETE FROM events WHERE seq <= ? AND source = 'github'", seq - this.limits.maxEvents)
     for (const wake of [...this.waiters]) wake()
     return { seq, id, type, duplicate: false }
   }

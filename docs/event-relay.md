@@ -1,8 +1,8 @@
 # Event Relay
 
-`ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and keeps them for the agent's daemon to pull. An agent can run on several Macs with one pull token, and each Mac's daemon keeps a cursor of its own, so a Mac that slept or was off still gets every event the others already took. An event is kept for 14 days, or until 300,000 newer ones have come in for that agent. A pull never deletes one.
+`ouro-event-relay` (`apps/event-relay`) takes webhooks for Ouro agents and keeps them for the agent's daemon to pull. An agent can run on several Macs with one pull token, and each Mac's daemon keeps a cursor of its own, so a Mac that slept or was off still gets every event the others already took. An event is kept for 14 days. GitHub's also go once 300,000 newer events have come in for that agent, so GitHub's traffic never pushes out an App Store event. A pull never deletes one.
 
-In December 2026 Slugger got about 25,000 events a day of 14 KB each, nearly all GitHub's, so the count is about 12 days and 4 GB. A Durable Object holds [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/), and a full one refuses webhooks, so work out the size again before raising the count.
+In December 2026 Slugger got 25,000 to 32,000 events a day of about 14 KB each, nearly all GitHub's, so the count is 9 days or more and 4 GB. A Durable Object holds [10 GB](https://developers.cloudflare.com/durable-objects/platform/limits/), and a full one refuses webhooks, so work out the size again before raising the count.
 
 Each agent has one SQLite-backed Durable Object (`AgentEvents`). It holds the agent's webhook secrets, the SHA-256 of its pull token, and its events. Agent names match `^[a-z0-9][a-z0-9-]{0,62}$`.
 
@@ -54,7 +54,7 @@ App Store Connect webhooks are never made by hand. `.github/workflows/appstore-h
 { "events": [{ "seq": 1, "id": "…", "source": "github", "type": "ping", "received_at_ms": 0, "query": {}, "payload": {} }], "cursor": 1 }
 ```
 
-`cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows. A reader that sends no `after` gets every event still kept, some of them days old, so tell new from old by `received_at_ms`. A wrong token is 401.
+`cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows, by one for each event stored, so a hole in it is always an event dropped by the limits above. A reader has missed exactly `cursor - after - events.length` events in each answer. A reader that sends no `after` gets every event still kept, some of them days old, so tell new from old by `received_at_ms`. A wrong token is 401.
 
 ### Health
 
