@@ -15,14 +15,14 @@ Base URL: `https://events.ouro.bot` (also `https://ouro-event-relay.<account>.wo
 `PUT /v1/agents/:agent` with `Authorization: Bearer <EVENTS_ADMIN_TOKEN>` and
 
 ```json
-{ "pull_token_sha256": "<hex>", "secrets": { "github": "<str>", "appstore": "<str>" } }
+{ "pull_token_sha256": "<hex>", "secrets": { "github": "<str>", "appstore": "<str>", "desk": "<str>" } }
 ```
 
 A new agent needs `pull_token_sha256`. Leaving out a secret, or the hash, leaves it unchanged. The answer:
 
 ```json
 { "agent": "slugger", "created": true, "configured": ["github"],
-  "hooks": { "github": "https://events.ouro.bot/v1/hooks/slugger/github", "appstore": "https://events.ouro.bot/v1/hooks/slugger/appstore" } }
+  "hooks": { "github": "https://events.ouro.bot/v1/hooks/slugger/github", "appstore": "https://events.ouro.bot/v1/hooks/slugger/appstore", "desk": "https://events.ouro.bot/v1/hooks/slugger/desk" } }
 ```
 
 A missing or wrong admin token is 401. If the Worker has no `EVENTS_ADMIN_TOKEN`, it is 503.
@@ -31,6 +31,7 @@ A missing or wrong admin token is 401. If the Worker has no `EVENTS_ADMIN_TOKEN`
 
 - `POST /v1/hooks/:agent/github`: `X-Hub-Signature-256: sha256=<hex HMAC-SHA256 of the raw body>` ([GitHub](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)). The type is `X-GitHub-Event`; the id, used to drop redeliveries, is `X-GitHub-Delivery`. Set the webhook's content type to `application/json`.
 - `POST /v1/hooks/:agent/appstore`: `x-apple-signature: hmacsha256=<hex HMAC-SHA256 of the raw body>`, keyed with the `secret` given when the webhook was created ([Apple](https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications)). The type is the payload's `data.type`; the id is `data.id` when present.
+- `POST /v1/hooks/:agent/desk`: news from my.ouro.bot, signed like GitHub's. The type is `X-Desk-Event`, a sentence such as `3 people have signed up`, so the agent's events log reads `desk 3 people have signed up`; the id is `X-Desk-Delivery` ([Desk](https://github.com/ourostack/desk/blob/main/hosted/open/src/news.js)).
 
 A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?app=Anyhoo`, because an App Store Connect payload doesn't name its app. The first 8 are stored on the event as `query`, keys and values cut to 64 characters; the signature still covers only the body.
 

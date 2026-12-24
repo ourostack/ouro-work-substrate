@@ -7,8 +7,8 @@ export interface SqlLike {
   exec(query: string, ...bindings: unknown[]): Iterable<Record<string, unknown>>
 }
 
-export type EventSource = "github" | "appstore"
-export const EVENT_SOURCES: readonly EventSource[] = ["github", "appstore"]
+export const EVENT_SOURCES = ["github", "appstore", "desk"] as const
+export type EventSource = (typeof EVENT_SOURCES)[number]
 
 export interface RelayedEvent {
   seq: number
@@ -81,6 +81,8 @@ const SIGNATURES: Record<EventSource, { header: string; prefix: string }> = {
   github: { header: "x-hub-signature-256", prefix: "sha256=" },
   // https://developer.apple.com/documentation/appstoreconnectapi/configuring-webhook-notifications
   appstore: { header: "x-apple-signature", prefix: "hmacsha256=" },
+  // https://github.com/ourostack/desk/blob/main/hosted/open/src/news.js
+  desk: { header: "x-hub-signature-256", prefix: "sha256=" },
 }
 
 export function signatureMatches(source: EventSource, secret: string, body: Uint8Array, headers: Headers): boolean {
@@ -108,10 +110,10 @@ function nonEmpty(value: unknown): string | undefined {
 
 /** The event's type and delivery id (undefined when the source gives none, so it is not deduped). */
 function describe(source: EventSource, headers: Headers, payload: unknown): { type: string; id: string | undefined } {
-  if (source === "github") {
+  if (source !== "appstore") {
     return {
-      type: nonEmpty(headers.get("x-github-event")) ?? "unknown",
-      id: nonEmpty(headers.get("x-github-delivery")),
+      type: nonEmpty(headers.get(`x-${source}-event`)) ?? "unknown",
+      id: nonEmpty(headers.get(`x-${source}-delivery`)),
     }
   }
   const data = field(payload, "data")

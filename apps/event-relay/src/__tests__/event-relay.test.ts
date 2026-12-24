@@ -104,7 +104,7 @@ describe("event relay", () => {
       agent: "slugger",
       created: true,
       configured: ["github"],
-      hooks: { github: `${BASE}/v1/hooks/slugger/github`, appstore: `${BASE}/v1/hooks/slugger/appstore` },
+      hooks: { github: `${BASE}/v1/hooks/slugger/github`, appstore: `${BASE}/v1/hooks/slugger/appstore`, desk: `${BASE}/v1/hooks/slugger/desk` },
     })
     const updated = await register("slugger", { secrets: { appstore: "apple" } })
     expect(await updated.json()).toMatchObject({ created: false, configured: ["github", "appstore"] })
@@ -191,6 +191,26 @@ describe("event relay", () => {
     const pulled = (await (await pull("slugger")).json()) as { events: { source: string; query: Record<string, string> }[] }
     expect(pulled.events.map((event) => event.source)).toEqual(["appstore", "appstore", "appstore"])
     expect(pulled.events.map((event) => event.query)).toEqual([{}, {}, { app: "Anyhoo" }])
+  })
+
+  it("takes my.ouro.bot's news, whose type is a sentence", async () => {
+    const { register, call, pull } = relay()
+    await register("slugger", { pull_token_sha256: PULL_SHA, secrets: { desk: "news" } })
+    const body = JSON.stringify({ what: "people", number: 3 })
+    const sent = (secret: string): RequestInit => ({
+      method: "POST",
+      headers: {
+        "x-desk-event": "3 people have signed up",
+        "x-desk-delivery": "people-3",
+        "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`,
+      },
+      body,
+    })
+    expect((await call("/v1/hooks/slugger/desk", sent("nope"))).status).toBe(401)
+    expect(await (await call("/v1/hooks/slugger/desk", sent("news"))).json()).toMatchObject({ type: "3 people have signed up", duplicate: false })
+    expect(await (await call("/v1/hooks/slugger/desk", sent("news"))).json()).toMatchObject({ duplicate: true })
+    const pulled = (await (await pull("slugger")).json()) as { events: unknown[] }
+    expect(pulled.events).toMatchObject([{ source: "desk", id: "people-3", payload: { what: "people", number: 3 } }])
   })
 
   it("keeps at most 8 hook query parameters, each cut to 64 characters", () => {
