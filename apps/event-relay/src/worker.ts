@@ -142,7 +142,7 @@ function parseRegistration(body: Uint8Array) {
   }
   const secrets: Partial<Record<EventSource, string>> = {}
   for (const [key, value] of Object.entries(secretsField)) {
-    if (!EVENT_SOURCES.includes(key as EventSource)) throw new RelayError(400, `secrets.${key} is not a source; use github or appstore`)
+    if (!EVENT_SOURCES.includes(key as EventSource)) throw new RelayError(400, `secrets.${key} is not a source; use one of: ${EVENT_SOURCES.join(", ")}`)
     if (typeof value !== "string" || value.length === 0 || value.length > 1024) {
       throw new RelayError(400, `secrets.${key} must be a string of 1-1024 characters`)
     }
