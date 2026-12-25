@@ -120,6 +120,14 @@ describe("parseInboundMail", () => {
     expect(parsed.authentication).toBeUndefined()
   })
 
+  it("reads what a browser would show, in time that grows with the page", async () => {
+    const text = async (html: string) => (await parseInboundMail(mime(["Content-Type: text/html", "", html]))).privateEnvelope.text
+    expect(await text("<!--[if mso]>old<![endif]--><p>a <3 b</p><!-->c<script>x</script >d<STYLE>e</p>")).toBe("a <3 b\nc d")
+    const started = performance.now()
+    for (const part of ["<", "<p ", "<!--", "<script>", "\u00a0"]) await text(`a${part.repeat(200_000)}b`)
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
   it("leaves out addresses it can't read instead of refusing the mail", async () => {
     const parsed = await parseInboundMail(mime(["From: ann@localhost", "To: root@localhost, bo@example.test", "Cc: ann@@example.test", "", "hi"]))
     expect(parsed.privateEnvelope).toMatchObject({ from: [], to: ["bo@example.test"], cc: [] })
