@@ -684,6 +684,14 @@ describe("work protocol mail", () => {
     expect(generateMailKeyPair("!!!").keyId).toMatch(/^mail_key_[a-f0-9]{16}$/)
   })
 
+  it("reads long addresses in linear time", () => {
+    const started = performance.now()
+    for (const part of ["x", "@", "."]) expect(() => normalizeMailAddress(`a@${part.repeat(5_000)}@ b`)).toThrow("Invalid email address")
+    expect(normalizeMailAddress(`Alex <${"x".repeat(100_000)}@example.test>`)).toBe(`${"x".repeat(100_000)}@example.test`)
+    expect(() => normalizeMailAddress(`a@${".".repeat(100_000)}@`)).toThrow("Invalid email address")
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   it("records ingest provenance so archive backfill and live SMTP forwarding cannot be confused", () => {
     const ensured = ensureMailboxRegistry({
       agentId: "slugger",

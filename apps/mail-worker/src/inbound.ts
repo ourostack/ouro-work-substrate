@@ -42,14 +42,15 @@ function addresses(list: Address[] | undefined): string[] {
   })
 }
 
+/** The words in an HTML body. What never closes runs to the end, as in a browser, so each step reads the text once. */
 function htmlText(html: string): string {
   return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
-    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+    .replace(/<!--(-?>|[\s\S]*?(-->|$))/g, " ")
+    .replace(/<(script|style)\b[\s\S]*?(<\/\1\b[^>]*>?|$)/gi, " ")
+    .replace(/<(br|\/(p|div|li|tr|h[1-6]))\b[^>]*(>|$)/gi, "\n")
+    .replace(/<[a-z/!?][^>]*(>|$)/gi, " ")
     .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&#39;/g, "'").replace(/&amp;/g, "&")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\s*\n\s*/g, "\n")
+    .replace(/\s+/g, (space) => space.includes("\n") ? "\n" : " ")
     .trim()
 }
 

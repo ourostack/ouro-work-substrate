@@ -429,9 +429,9 @@ export function stableJson(value: unknown): string {
 
 export function normalizeMailAddress(address: string): string {
   const trimmed = address.trim().replace(/^<|>$/g, "").toLowerCase()
-  const match = trimmed.match(/<?([^<>\s]+@[^<>\s]+)>?$/)
-  const normalized = match?.[1] ?? trimmed
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(normalized)) {
+  const last = trimmed.replace(/>$/, "").split(/[<>\s]/).at(-1)!
+  const normalized = /.@./.test(last) ? last : trimmed
+  if (!/^[^@\s]+@[^@\s][^@\s.]*\.[^@\s]+$/.test(normalized)) {
     throw new Error(`Invalid email address: ${address}`)
   }
   return normalized
