@@ -40,7 +40,7 @@ Outbound mail goes through Cloudflare Email Sending, and `mx-probe` proves a rou
 
 `main` should require the CI `test` status check before merge. Admins may still need emergency bypass while this repo is young, but normal work should flow through PRs.
 
-Dependabot watches npm and GitHub Actions weekly. CODEOWNERS routes all changes to the repository owner until a broader Ouro operations team exists.
+Dependabot watches npm and GitHub Actions weekly. `main` requires no review, so there is no CODEOWNERS file asking for one. A pull request still open after 30 minutes, Dependabot's included, is listed by the [PR clock](https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md).
 
 ## Slugger Testing Impact
 
