@@ -75,4 +75,18 @@ describe("r2BlobContainer", () => {
     expect(await blobs.list("a/", 1)).toEqual(["a/1.json"])
     expect(listCalls).toHaveBeenCalledTimes(1)
   })
+
+  it.each([
+    ["strong", (etag: string) => etag],
+    // Cloudflare weakens a strong ETag when it compresses the answer on its way out.
+    ["weak", (etag: string) => `W/${etag}`],
+  ])("takes back its own ETag in the %s form, and refuses it once the object has changed", async (_form, asReceived) => {
+    const blobs = r2BlobContainer(new MemoryR2Bucket())
+    await blobs.put("a/1.json", '{"n":1}')
+    const ifMatch = asReceived((await blobs.get("a/1.json"))!.etag!)
+
+    await blobs.put("a/1.json", '{"n":2}', { ifMatch })
+    await expect(blobs.put("a/1.json", '{"n":3}', { ifMatch })).rejects.toBeInstanceOf(PreconditionFailedError)
+    expect(new TextDecoder().decode((await blobs.get("a/1.json"))!.body)).toBe('{"n":2}')
+  })
 })
