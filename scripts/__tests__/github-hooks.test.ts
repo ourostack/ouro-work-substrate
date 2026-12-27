@@ -29,7 +29,10 @@ describe("GitHub hooks", () => {
       if (init.method !== "GET") {
         const body = JSON.parse(init.body!)
         writes.push(`${init.method} ${name}`)
-        if (id) Object.assign(mine.find((h) => h.id === Number(id))!, body)
+        if (id) {
+          expect(body).toEqual({ active: true, events: EVENTS }) // A PATCH with a config but no secret removes the secret.
+          Object.assign(mine.find((h) => h.id === Number(id))!, body)
+        }
         else {
           expect(body).toMatchObject({ name: "web", config: { url: URL_, content_type: "json", secret: "shh" } })
           mine.push({ id: 50, ...body })
@@ -55,7 +58,10 @@ describe("GitHub hooks", () => {
       if (init.method !== "GET") {
         const body = JSON.parse(init.body!)
         writes.push(`${init.method} ${name} ${id ?? ""}`.trim())
-        if (id) Object.assign(hooks[name!]!.find((h) => h.id === Number(id)), body)
+        if (id) {
+          expect(body).toEqual({ active: true, events: EVENTS })
+          Object.assign(hooks[name!]!.find((h) => h.id === Number(id)), body)
+        }
         else hooks[name!]!.push({ id: 60, ...body })
       }
       return Response.json(hooks[name!])
