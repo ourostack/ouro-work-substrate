@@ -37,24 +37,28 @@ A hook URL may carry query parameters, such as `.../v1/hooks/slugger/appstore?ap
 
 An unknown agent, or one with no secret for that source, is 404. A bad signature is 401, a body over 1 MiB is 413, a body that isn't JSON is 400. Otherwise the event is stored and the answer is 202 with `{"accepted": true, "seq", "id", "type", "duplicate"}`. A delivery id whose event is still kept is a duplicate: 202, not stored again.
 
-GitHub webhooks are never made by hand either. `scripts/github-hooks.ts` holds the events we ask for (`EVENTS`) and gives them to every unarchived repository of ours in ourostack and spoonjoy, and to each of Ari's own that already has a webhook. GitHub sends nothing for an event a webhook doesn't list, and nothing records the gap: on 2026-12-22 a monitor missed `issues opened` on ouro-ui#6927 because `issues` was added to that webhook 62 seconds later. If an event never arrives, read the webhook's `events` and `updated_at`, then its delivery log (`gh api repos/<owner>/<repo>/hooks/<id>/deliveries`). A 500 there with "context deadline exceeded" means the relay took over 10 seconds to answer, not that the event was lost: look for it in the agent's events log first. Slugger runs the script every day for itself and every agent in `AGENT_REPOS`, so a changed `EVENTS` or a new repository is covered within a day of its merge. To run it sooner, on Slugger's Mac:
+GitHub webhooks are never made by hand either. `scripts/github-hooks.ts` holds the events we ask for (`EVENTS`) and gives them to every unarchived repository of ours in ourostack and spoonjoy, and to each of Ari's own that already has a webhook. GitHub sends nothing for an event a webhook doesn't list, and nothing records the gap: on 2026-12-22 a monitor missed `issues opened` on ouro-ui#6927 because `issues` was added to that webhook 62 seconds later. If an event never arrives, read the webhook's `events` and `updated_at`, then its delivery log (`gh api repos/<owner>/<repo>/hooks/<id>/deliveries`). A 500 there with "context deadline exceeded" means the relay took over 10 seconds to answer, not that the event was lost: look for it in the agent's events log first. Slugger runs the script every day for itself and every agent in `AGENT_REPOS`, so a changed `EVENTS` or `AGENT_REPOS` takes effect within a day of its merge, and a new repository of ours, unless it's a fork, reaches Slugger within a day. To run it sooner, on Slugger's Mac:
 
 ```sh
 bash ~/AgentBundles/slugger.ouro/habits/github-hooks.sh --once
 ```
 
-Each agent's webhook secret is `ops/ouro/event-relay-github-<agent>` in Slugger's vault, with the copy the run reads in the shared vault.
+Each agent's webhook secret is `ops/ouro/event-relay-github-<agent>` in Slugger's vault. The run reads the copy in the shared vault, `slugger/ops/ouro/event-relay-github-<agent>`, which this makes, adding the `slugger/` itself:
+
+```sh
+ouro vault share --agent slugger --item ops/ouro/event-relay-github-<agent> --why "<who asked, and why>"
+```
 
 Only Slugger hears every repository. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in the same script, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one. Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 13,400 of those came from the six repositories Ouroboros asked for. At 14 KB each, those come to about 2.6 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
 
-To add a repository, add it to `AGENT_REPOS` and merge.
+To add a repository, add it to `AGENT_REPOS` and merge. The GitHub account that `gh` uses on Slugger's Mac must administer it: a refusal stops the run for that agent, and the repositories after it are skipped.
 
 To add an agent, do this in order, because the daily run makes its webhooks as soon as `AGENT_REPOS` lists it:
 
 1. Register it at the relay with a pull token (above).
-2. Put a new secret in both vaults under the name above. Without the shared copy, the daily run fails for that agent.
-3. Put the same secret in an Actions secret, as `OUROBOROS_GITHUB_HOOK_SECRET` is, and add a step for it to `.github/workflows/github-hook-secrets.yml`, which tells the relay. See that run pass: until it does, the relay refuses every delivery.
-4. Add the agent and its repositories to `AGENT_REPOS`.
+2. Put a new secret in Slugger's vault and copy it to the shared vault (above). Without the shared copy, the daily run fails for that agent.
+3. Put the same secret in an Actions secret, as `OUROBOROS_GITHUB_HOOK_SECRET` is, and add a step for it to `.github/workflows/github-hook-secrets.yml`, which tells the relay. Merge that and see the run pass: until it does, the relay refuses every delivery.
+4. In a second pull request, add the agent and its repositories to `AGENT_REPOS`.
 
 To undo it for one repository, take it out of `AGENT_REPOS` and merge that first, or the next daily run makes the webhook again. Then delete only the webhook whose URL ends `/v1/hooks/ouroboros/github`:
 
@@ -63,7 +67,7 @@ gh api repos/<owner>/<repo>/hooks --jq '.[] | "\(.id) \(.config.url)"'
 gh api -X DELETE repos/<owner>/<repo>/hooks/<id>
 ```
 
-The relay has no call that removes a secret. With no webhook left, nothing uses it; its stored events go after 14 days. If the secret leaks, set a new one in both vault copies and in Actions, run the workflow, then set it on each webhook, with the new value in `HOOK_SECRET`:
+The relay has no call that removes a secret. With no webhook left, nothing uses it; its stored events go after 14 days. If the secret leaks, set a new one in both vault copies and in Actions, run the workflow, then set it on each webhook. Slugger's isn't in that workflow: give the relay a new one with `PUT /v1/agents/slugger` (above) instead. The webhook command, shown for `ouroboros`, with the new value in `HOOK_SECRET`:
 
 ```sh
 jq -n --arg url https://events.ouro.bot/v1/hooks/ouroboros/github '{url: $url, content_type: "json", secret: env.HOOK_SECRET}' |
