@@ -8,12 +8,12 @@ class MemoryTripR2 implements TripR2BucketLike {
 
   async get(key: string) {
     const entry = this.items.get(key)
-    return entry ? { text: async () => entry.text, httpEtag: entry.etag } : null
+    return entry ? { text: async () => entry.text, etag: entry.etag } : null
   }
 
   async put(key: string, value: string) {
     this.version += 1
-    const etag = `"v${this.version}"`
+    const etag = `v${this.version}`
     this.items.set(key, { text: value, etag })
     return { key, etag }
   }

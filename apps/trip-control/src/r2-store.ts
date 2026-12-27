@@ -18,8 +18,8 @@ import {
 
 export interface TripR2ObjectLike {
   text(): Promise<string>
-  httpEtag?: string
-  etag?: string
+  /** Bare, the form R2's conditions take. They throw on the quoted `httpEtag`. */
+  etag: string
 }
 
 export interface TripR2ListResultLike {
@@ -51,8 +51,7 @@ export class R2TripLedgerStore implements TripLedgerStore {
     const object = await this.bucket.get(REGISTRY_KEY)
     if (!object) return { registry: emptyTripLedgerRegistry() }
     const registry = JSON.parse(await object.text()) as TripLedgerRegistry
-    const etag = object.httpEtag ?? object.etag
-    return { registry, ...(etag ? { etag } : {}) }
+    return { registry, etag: object.etag }
   }
 
   async readRegistry(): Promise<{ registry: TripLedgerRegistry; revision: string }> {
