@@ -45,6 +45,35 @@ GH_TOKEN=$(gh auth token) HOOK_SECRET=$(jq -r .github ~/AgentBundles/slugger.our
     console.log("changed:", await wireGithubHooks(process.env.GH_TOKEN, process.env.HOOK_SECRET))'
 ```
 
+That gives webhooks to Slugger alone. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in the same script, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one. Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 12,300 of those came from ourostack/ouroboros, ourostack/desk, arimendelow/desk, ourostack/housesitter and ourostack/shepherd. At 14 KB each, those five come to about 2.4 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
+
+To add a repository, add it to `AGENT_REPOS`, merge, and run this on Slugger's Mac. The secret is `ops/ouro/event-relay-github-ouroboros` in Slugger's vault, with a copy in the shared vault that this reads without printing it:
+
+```sh
+GH_TOKEN=$(gh auth token) \
+HOOK_SECRET=$(ouro vault shared-login --agent slugger --item slugger/ops/ouro/event-relay-github-ouroboros | jq -r '.password // empty') \
+  node --input-type=module -e 'const { wireAgentHooks } = await import("./scripts/github-hooks.ts")
+    console.log("changed:", await wireAgentHooks("ouroboros", process.env.GH_TOKEN, process.env.HOOK_SECRET))'
+```
+
+The relay learns that secret from `.github/workflows/github-hook-secrets.yml`, which registers the Actions secret `OUROBOROS_GITHUB_HOOK_SECRET`. For another agent, which must already be registered with a pull token, add a step there and a secret like it, and see that run pass before you make a webhook: until then the relay refuses every delivery. After changing `EVENTS`, run both commands.
+
+To undo it for one repository, take it out of `AGENT_REPOS`, then delete only the webhook whose URL ends `/v1/hooks/ouroboros/github`:
+
+```sh
+gh api repos/<owner>/<repo>/hooks --jq '.[] | "\(.id) \(.config.url)"'
+gh api -X DELETE repos/<owner>/<repo>/hooks/<id>
+```
+
+The relay has no call that removes a secret. With no webhook left, nothing uses it; its stored events go after 14 days. If the secret leaks, set a new one in both vault copies and in Actions, run the workflow, then set it on each webhook, with the new value in `HOOK_SECRET`:
+
+```sh
+jq -n --arg url https://events.ouro.bot/v1/hooks/ouroboros/github '{url: $url, content_type: "json", secret: env.HOOK_SECRET}' |
+  gh api -X PATCH repos/<owner>/<repo>/hooks/<id>/config --input - --silent
+```
+
+Deliveries between the two steps get a 401, and GitHub doesn't send them again by itself: redeliver each with `gh api -X POST repos/<owner>/<repo>/hooks/<id>/deliveries/<delivery id>/attempts`.
+
 App Store Connect webhooks are never made by hand. `.github/workflows/appstore-hooks.yml` runs `scripts/appstore-hooks.ts` daily, which gives every app on the team a webhook for each agent in its `AGENTS` list. A new webhook is followed by one `appStoreVersionState` event per platform with the state now, because Apple sends only later changes. `EVENT_TYPES` there is what each webhook asks for: version and build states, and testers' TestFlight feedback. A feedback event holds only an id, so the agent asks Apple for the words and pictures; none of it passes through the relay. Apple has no webhook for App Store reviews. To add an agent, register it (above), add it to `AGENTS`, and set `senses.events` in its `agent.json`.
 
 ### Pull

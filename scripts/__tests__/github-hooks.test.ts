@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { EVENTS, wireGithubHooks } from "../github-hooks"
+import { AGENT_REPOS, EVENTS, wireAgentHooks, wireGithubHooks } from "../github-hooks"
 
 const URL_ = "https://events.ouro.bot/v1/hooks/slugger/github"
 const hook = (id: number, events: string[], active = true) => ({ id, active, events, config: { url: URL_ } })
@@ -29,7 +29,10 @@ describe("GitHub hooks", () => {
       if (init.method !== "GET") {
         const body = JSON.parse(init.body!)
         writes.push(`${init.method} ${name}`)
-        if (id) Object.assign(mine.find((h) => h.id === Number(id))!, body)
+        if (id) {
+          expect(body).toEqual({ active: true, events: EVENTS }) // A PATCH with a config but no secret removes the secret.
+          Object.assign(mine.find((h) => h.id === Number(id))!, body)
+        }
         else {
           expect(body).toMatchObject({ name: "web", config: { url: URL_, content_type: "json", secret: "shh" } })
           mine.push({ id: 50, ...body })
@@ -43,6 +46,43 @@ describe("GitHub hooks", () => {
     expect(writes).toEqual(["POST ourostack/new", "PATCH ourostack/stale", "POST ourostack/page-two", "PATCH spoonjoy/off"])
     for (const name of changed) expect(hooks[name]![0]).toMatchObject({ active: true, events: EVENTS })
     expect(await wireGithubHooks("token", "shh", fetcher)).toEqual([])
+  })
+
+  it("adds an agent's own webhook beside Slugger's, on its repositories only, and corrects only its own", async () => {
+    const mine = "https://events.ouro.bot/v1/hooks/ouroboros/github"
+    const sluggers = hook(1, ["push"], false)
+    const hooks: Record<string, any[]> = Object.fromEntries(AGENT_REPOS.ouroboros!.map((name) => [name, [structuredClone(sluggers)]]))
+    const writes: string[] = []
+    const fetcher = (async (input: string, init: { method: string; body?: string }) => {
+      const [, name, id] = new URL(input).pathname.match(/^\/repos\/(.+?)\/hooks(?:\/(\d+))?$/)!
+      if (init.method !== "GET") {
+        const body = JSON.parse(init.body!)
+        writes.push(`${init.method} ${name} ${id ?? ""}`.trim())
+        if (id) {
+          expect(body).toEqual({ active: true, events: EVENTS })
+          Object.assign(hooks[name!]!.find((h) => h.id === Number(id)), body)
+        }
+        else hooks[name!]!.push({ id: 60, ...body })
+      }
+      return Response.json(hooks[name!])
+    }) as unknown as typeof fetch
+
+    expect(await wireAgentHooks("ouroboros", "token", "own", fetcher)).toEqual(AGENT_REPOS.ouroboros)
+    expect(await wireAgentHooks("ouroboros", "token", "own", fetcher)).toEqual([])
+    for (const name of AGENT_REPOS.ouroboros!) {
+      expect(hooks[name]).toEqual([sluggers, { id: 60, name: "web", active: true, events: EVENTS, config: { url: mine, content_type: "json", secret: "own" } }])
+    }
+    const first = AGENT_REPOS.ouroboros![0]!
+    hooks[first]![1].active = false
+    expect(await wireAgentHooks("ouroboros", "token", "own", fetcher)).toEqual([first])
+    expect(writes.at(-1)).toBe(`PATCH ${first} 60`)
+    expect(hooks[first]![0]).toEqual(sluggers)
+  })
+
+  it("refuses an unknown agent or an empty secret before calling GitHub", async () => {
+    const never = (async () => { throw new Error("called") }) as unknown as typeof fetch
+    await expect(wireAgentHooks("nobody", "token", "own", never)).rejects.toThrow("nobody is not in AGENT_REPOS")
+    await expect(wireAgentHooks("ouroboros", "token", "", never)).rejects.toThrow("secret for ouroboros is empty")
   })
 
   it("stops on a refused call and names it", async () => {
