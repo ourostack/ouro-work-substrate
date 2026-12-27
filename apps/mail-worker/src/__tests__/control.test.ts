@@ -147,13 +147,14 @@ describe("handleControlRequest", () => {
   it("finds one sender's waiting mail however old it is, oldest first, a page at a time", async () => {
     const { call, blobs } = setup()
     // The index sorts newest first, so a higher key is older.
-    const store = async (age: number, id: string, sender = "bo@example.test", placement = "screener", kind = "native") => {
+    const store = async (age: number, id: string, sender = "bo@example.test", placement = "screener", kind = "native", receivedAt = "2026-12-24T14:00:00.000Z") => {
       await blobs.put(`message-index/ada/${8_000_000_000_000 + age}__${kind}__${placement}__~__${id}.json`, "{}")
       await blobs.put(`messages/${id}.json`, JSON.stringify({
         id, recipient: "ada@ouro.example.test", envelope: { mailFrom: sender, rcptTo: [] },
-        rawSize: 42, privateEnvelope: { keyId: "k1" }, receivedAt: "2026-12-20T14:00:00.000Z",
+        rawSize: 42, privateEnvelope: { keyId: "k1" }, receivedAt,
       }))
     }
+    await store(901, "mail_before_senders_were_proven", "bo@example.test", "screener", "native", "2026-12-20T14:00:00.000Z")
     await store(900, "mail_oldest", "Bo@Example.test")
     await store(899, "mail_turned_away", "bo@example.test", "discarded")
     await store(898, "mail_delivered", "bo@example.test", "imbox")
@@ -172,10 +173,13 @@ describe("handleControlRequest", () => {
     expect(first.ids).toEqual(["mail_oldest", "mail_turned_away"])
     expect(await page(`?after=${encodeURIComponent(first.next!)}`)).toEqual({ ids: ["mail_newest"], next: null })
 
-    // A page also ends once it holds a batch of their mail.
-    for (let n = 0; n < 30; n += 1) await store(1000 + n, `mail_many_${n}`)
+    // A page also ends at its 25th match, even among other people's mail, and the next goes on from there.
+    for (let n = 0; n < 30; n += 1) {
+      await store(1000 + 2 * n, `mail_many_${n}`)
+      await store(1001 + 2 * n, `mail_between_${n}`, "cy@example.test")
+    }
     const many = await page()
-    expect(many.ids).toHaveLength(25)
+    expect(many.ids).toEqual(Array.from({ length: 25 }, (_, n) => `mail_many_${29 - n}`))
     expect((await page(`?after=${encodeURIComponent(many.next!)}`)).ids.slice(0, 6)).toEqual([4, 3, 2, 1, 0].map((n) => `mail_many_${n}`).concat("mail_oldest"))
 
     expect((await call("GET", "/v1/mail/ada/senders/bo@example.test/messages", undefined, "wrong")).status).toBe(401)

@@ -166,13 +166,16 @@ async function sealedMail(blobs: BlobContainer, ids: string[]) {
 }
 
 // What one sender wrote that started nothing when it came, because nobody had let them in or they were turned away:
-// oldest first, however old. `sense-mail` asks when it lets someone in. The index doesn't name the sender, so each
-// waiting message is opened to see. `next` goes back as `after` for the rest.
+// oldest first, back to when senders were first proven. `sense-mail` asks when it lets someone in. The index doesn't
+// name the sender, so each waiting message is opened to see. `next` goes back as `after` for the rest.
 const WAITING_MAIL_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/senders\/([^/]+)\/messages$/
 // Chosen by the agent fixing ouroboros#4079 on 2026-12-27: a Worker request may make 1,000 storage calls, so 200 leaves
-// ample room, and 25 sealed messages at once is what the read door above already holds in memory.
+// ample room, and a page of 25 sealed messages is what the read door above already answers with.
 const WAITING_MAIL_SCAN = 200
 const WAITING_MAIL_BATCH = 25
+// When #1110 was live. Before it, a stored sender was the bounce address, which anyone can write, so letting someone in
+// must not bring what only claims to be theirs.
+const SENDERS_PROVEN_SINCE_MS = Date.parse("2026-12-23T23:10:00Z")
 
 async function waitingMailFrom(blobs: BlobContainer, agentId: string, sender: string, after: string | null) {
   const names = (await blobs.list(`message-index/${agentId}/`))
@@ -180,14 +183,16 @@ async function waitingMailFrom(blobs: BlobContainer, agentId: string, sender: st
     .filter((name) => /^[^_]+__native__(screener|discarded)__/.test(name) && (!after || name < after))
     .reverse()
   const messages: Awaited<ReturnType<typeof sealedMail>> = []
-  let opened = 0
-  while (opened < names.length && opened < WAITING_MAIL_SCAN && messages.length < WAITING_MAIL_BATCH) {
+  for (let opened = 0; opened < names.length && opened < WAITING_MAIL_SCAN; opened += WAITING_MAIL_BATCH) {
     const batch = names.slice(opened, opened + WAITING_MAIL_BATCH)
-    const mail = await sealedMail(blobs, batch.map((name) => name.split("__")[4]!.replace(/\.json$/, "")))
-    messages.push(...mail.filter((message) => isFrom(message.sender, sender)))
-    opened += batch.length
+    const mail = await Promise.all(batch.map((name) => sealedMail(blobs, [name.split("__")[4]!.replace(/\.json$/, "")])))
+    for (const [n, [message]] of mail.entries()) {
+      if (!message || message.receivedAtMs < SENDERS_PROVEN_SINCE_MS || !isFrom(message.sender, sender)) continue
+      messages.push(message)
+      if (messages.length === WAITING_MAIL_BATCH) return { messages, next: batch[n]! }
+    }
   }
-  return { messages, next: opened < names.length ? names[opened - 1]! : null }
+  return { messages, next: names.length > WAITING_MAIL_SCAN ? names[WAITING_MAIL_SCAN - 1]! : null }
 }
 
 function isFrom(mailFrom: string, sender: string): boolean {
