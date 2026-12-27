@@ -8,15 +8,14 @@ class FakeTripR2 implements TripR2BucketLike {
   private version = 0
   pageSize = 2
   failNextPuts = 0
-  usePlainEtag = false
-  omitEtag = false
 
   async get(key: string) {
     const entry = this.items.get(key)
     if (!entry) return null
     return {
       text: async () => entry.text,
-      ...(this.omitEtag ? {} : this.usePlainEtag ? { etag: entry.etag } : { httpEtag: entry.etag }),
+      etag: entry.etag,
+      httpEtag: `"${entry.etag}"`,
     }
   }
 
@@ -26,10 +25,12 @@ class FakeTripR2 implements TripR2BucketLike {
       return null
     }
     const existing = this.items.get(key)
+    // Like R2: conditions take the bare ETag and refuse a quoted one.
+    if (options?.onlyIf?.etagMatches?.startsWith('"')) throw new Error("Conditional ETag should not be wrapped in quotes")
     if (options?.onlyIf?.etagMatches && existing?.etag !== options.onlyIf.etagMatches) return null
     if (options?.onlyIf?.etagDoesNotMatch === "*" && existing) return null
     this.version += 1
-    const etag = `"v${this.version}"`
+    const etag = `v${this.version}`
     this.items.set(key, { text: value, etag })
     return { key, etag }
   }
@@ -75,12 +76,6 @@ describe("R2TripLedgerStore", () => {
     expect(second.added).toBe(false)
     expect(second.generatedPrivateKeyPem).toBeUndefined()
 
-    // Plain etag and missing etag paths both work when adding another ledger
-    bucket.usePlainEtag = true
-    const third = await store.ensureLedger({ agentId: "bob" })
-    expect(third.added).toBe(true)
-
-    bucket.omitEtag = true
     bucket.failNextPuts = 3
     await expect(store.ensureLedger({ agentId: "cara" })).rejects.toThrow("failed after retries")
 
@@ -89,13 +84,38 @@ describe("R2TripLedgerStore", () => {
     await store.upsertTrip({ agentId: "ada", tripId: "trip_b", payload: SAMPLE_PAYLOAD })
     await store.upsertTrip({ agentId: "ada", tripId: "trip_a", payload: SAMPLE_PAYLOAD })
     await store.upsertTrip({ agentId: "ada", tripId: "trip_c", payload: SAMPLE_PAYLOAD })
-    bucket.items.set("trips/ada/readme.txt", { text: "ignore", etag: '"x"' })
-    bucket.items.set("trips/ada/.json", { text: "{}", etag: '"y"' })
+    bucket.items.set("trips/ada/readme.txt", { text: "ignore", etag: "x" })
+    bucket.items.set("trips/ada/.json", { text: "{}", etag: "y" })
 
     expect((await store.getTrip({ agentId: "ada", tripId: "trip_a" })).payload).toEqual(SAMPLE_PAYLOAD)
     expect(await store.listTrips({ agentId: "ada" })).toEqual({
       agentId: "ada",
       tripIds: ["trip_a", "trip_b", "trip_c"],
     })
+  })
+
+  it("adds a second agent's ledger beside the first", async () => {
+    const store = new R2TripLedgerStore(new FakeTripR2())
+    await store.ensureLedger({ agentId: "ada" })
+
+    expect((await store.ensureLedger({ agentId: "bob" })).added).toBe(true)
+    expect((await store.readRegistry()).registry.ledgers.map((ledger) => ledger.agentId)).toEqual(["ada", "bob"])
+  })
+
+  it("keeps a ledger another writer added between its read and its write", async () => {
+    const bucket = new FakeTripR2()
+    const store = new R2TripLedgerStore(bucket)
+    await store.ensureLedger({ agentId: "ada" })
+
+    const read = bucket.get.bind(bucket)
+    bucket.get = async (key) => {
+      const stale = await read(key)
+      bucket.get = read
+      await store.ensureLedger({ agentId: "bob" })
+      return stale
+    }
+
+    expect((await store.ensureLedger({ agentId: "cara" })).added).toBe(true)
+    expect((await store.readRegistry()).registry.ledgers.map((ledger) => ledger.agentId)).toEqual(["ada", "bob", "cara"])
   })
 })
