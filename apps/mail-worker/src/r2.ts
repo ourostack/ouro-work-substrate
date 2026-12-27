@@ -36,9 +36,10 @@ export function r2BlobContainer(bucket: R2BucketLike): BlobContainer {
       }
     },
     async put(name: string, body: string, conditions = {}): Promise<void> {
-      // get() hands out the quoted HTTP ETag; R2's conditions take it bare.
+      // get() hands out the quoted HTTP ETag, which Cloudflare weakens (W/"...") when it compresses the answer. R2's
+      // conditions take it bare.
       const onlyIf = conditions.ifMatch
-        ? { etagMatches: conditions.ifMatch.replace(/^"(.*)"$/, "$1") }
+        ? { etagMatches: conditions.ifMatch.replace(/^(?:W\/)?"(.*)"$/, "$1") }
         : conditions.ifNoneMatch
           ? { etagDoesNotMatch: conditions.ifNoneMatch }
           : undefined
