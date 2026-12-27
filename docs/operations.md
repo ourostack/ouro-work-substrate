@@ -102,7 +102,7 @@ Cloudflare Worker secrets (set with `wrangler secret put` on each Worker):
 
 - `ouro-mail`: `MAIL_CONTROL_ADMIN_TOKEN`.
 - `ouro-vault-control`: `VAULT_CONTROL_ADMIN_TOKEN`.
-- `ouro-trip-control`: `TRIP_CONTROL_ADMIN_TOKEN`.
+- `ouro-trip-control`: `TRIP_CONTROL_ADMIN_TOKEN`. Its value is in Slugger's vault, in the item `ops/ouro/trip-control-admin-token`: the password is JSON, with the token in `secretFields.secret` and the Worker's address in `publicFields.url`.
 - `ouro-event-relay`: `EVENTS_ADMIN_TOKEN`. The deploy workflow sets it from the GitHub secret of the same name on every live deploy.
 
 Outbound native-agent mail uses Cloudflare Email Sending via the `SEND_EMAIL` binding on `ouro-mail` (`POST https://mail.ouro.bot/v1/outbound/send`). Because Cloudflare Email Sending authenticates `ouro.bot` at the domain level (SPF/DKIM via `cf-bounce.ouro.bot`), individual `<agent>@ouro.bot` addresses require no per-agent sender-username provisioning.
@@ -212,7 +212,14 @@ For `MAIL_CONTROL_ADMIN_TOKEN`:
 3. Update the `MAIL_CONTROL_ADMIN_TOKEN` GitHub Actions secret (used by `mx-probe.yml`) and `workSubstrate.mailControl` in the harness's vault runtime config.
 4. Confirm the new token works and the old token gets `401`.
 
-For `VAULT_CONTROL_ADMIN_TOKEN` and `TRIP_CONTROL_ADMIN_TOKEN`: generate a new token, set it via `npx wrangler@4.170.0 secret put <NAME> --config apps/<app>/wrangler.jsonc`, update callers, then confirm the new token works and the old one is rejected.
+For `VAULT_CONTROL_ADMIN_TOKEN`: generate a new token, set it via `npx wrangler@4.170.0 secret put VAULT_CONTROL_ADMIN_TOKEN --config apps/vault-control/wrangler.jsonc`, update callers, then confirm the new token works and the old one is rejected.
+
+For `TRIP_CONTROL_ADMIN_TOKEN`:
+
+1. Look for callers, because the old token stops working at once. The token in `ops/cloudflare/ouro-mail-deploy-token` can read the Worker's request counts from Cloudflare's GraphQL API (`workersInvocationsAdaptive`) and the `ouro-trips` bucket's reads and writes (`r2OperationsAdaptiveGroups`). It can't read the Worker's logs. If you see requests you can't explain, find who sends them before you go on.
+2. Generate a new high-entropy token. In the vault item `ops/ouro/trip-control-admin-token`, move the old token to `secretFields.previousSecret` and save the new one in `secretFields.secret`. Read both back before you change the Worker, because Cloudflare never shows a secret's value again.
+3. Set it with `npx wrangler@4.170.0 secret put TRIP_CONTROL_ADMIN_TOKEN --config apps/trip-control/wrangler.jsonc`, and update any callers.
+4. Send `{"agentId":"made-up-ada"}` to `POST /v1/trips/list`, which writes nothing. The new token gets `200`, and the old one gets `401`. Then remove `previousSecret` from the vault item. If the new token fails, put the old one back on the Worker and in `secretFields.secret`.
 
 ## Scaling
 
