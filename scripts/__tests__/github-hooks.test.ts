@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process"
 import { describe, expect, it } from "vitest"
 import { AGENT_REPOS, EVENTS, wireAgentHooks, wireGithubHooks } from "../github-hooks"
 
@@ -83,6 +84,12 @@ describe("GitHub hooks", () => {
     const never = (async () => { throw new Error("called") }) as unknown as typeof fetch
     await expect(wireAgentHooks("nobody", "token", "own", never)).rejects.toThrow("nobody is not in AGENT_REPOS")
     await expect(wireAgentHooks("ouroboros", "token", "", never)).rejects.toThrow("secret for ouroboros is empty")
+  })
+
+  it("loads in plain Node, which is how Slugger's daily run starts it, with the relay's list", () => {
+    const script = 'console.log(JSON.stringify((await import("./scripts/github-hooks.ts")).AGENT_REPOS))'
+    const printed = execFileSync(process.execPath, ["--no-warnings", "--input-type=module", "-e", script], { encoding: "utf8" })
+    expect(JSON.parse(printed)).toEqual(AGENT_REPOS)
   })
 
   it("stops on a refused call and names it", async () => {

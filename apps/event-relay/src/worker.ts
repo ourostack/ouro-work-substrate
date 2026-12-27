@@ -1,6 +1,7 @@
 // Cloudflare Worker entrypoint for the Ouro event relay. The Worker checks routes, the admin token and body size,
 // then hands each request to the agent's Durable Object (`AgentEvents`), which owns the agent's secrets and events.
 // Contract: docs/event-relay.md.
+import { reposFor } from "./agent-repos"
 import { EVENT_SOURCES, EventLog, RelayError, sameSecret, type EventSource, type SqlLike } from "./event-log"
 import { logEvent } from "./log"
 
@@ -27,6 +28,7 @@ type Route =
   | { kind: "register"; agent: string }
   | { kind: "hook"; agent: string; source: EventSource }
   | { kind: "events"; agent: string }
+  | { kind: "sources"; agent: string }
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status })
@@ -47,6 +49,11 @@ function route(request: Request): Route | Response {
       return failure(400, "the agent name must be 1-63 lowercase letters, digits or hyphens, starting with a letter or digit")
     }
     return { kind: "register", agent }
+  }
+  if (parts[1] === "agents" && parts.length === 4 && parts[3] === "sources") {
+    if (request.method !== "GET") return failure(405, "use GET to read an agent's sources")
+    if (!AGENT_NAME.test(agent)) return failure(404, "no such agent")
+    return { kind: "sources", agent }
   }
   if (parts[1] === "hooks" && parts.length === 4 && EVENT_SOURCES.includes(parts[3] as EventSource)) {
     if (request.method !== "POST") return failure(405, "webhooks are POSTed")
@@ -106,7 +113,7 @@ export function createEventRelayWorker() {
             return failure(401, "registering an agent needs Authorization: Bearer <EVENTS_ADMIN_TOKEN>")
           }
         }
-        if (matched.kind !== "events") {
+        if (matched.kind === "register" || matched.kind === "hook") {
           forwarded = new Request(request.url, { method: request.method, headers: request.headers, body: await readLimitedBody(request) })
         }
         const namespace = env.AGENT_EVENTS
@@ -208,7 +215,18 @@ export class AgentEventsHandler {
         return json({ accepted: true, ...accepted }, 202)
       }
       if (!this.log.registered) throw new RelayError(404, "no such agent")
-      if (!this.log.pullTokenMatches(bearer(request))) throw new RelayError(401, "pulling events needs Authorization: Bearer <this agent's pull token>")
+      if (!this.log.pullTokenMatches(bearer(request))) throw new RelayError(401, "this needs Authorization: Bearer <this agent's pull token>")
+      if (matched.kind === "sources") {
+        const configured = this.log.configuredSources().includes("github")
+        const repositories = reposFor(matched.agent)
+        logEvent({
+          component: "event-relay",
+          event: "sources_read",
+          message: "sources read",
+          meta: { agent: matched.agent, configured, repositories: repositories?.length ?? null },
+        })
+        return json({ agent: matched.agent, github: { configured, repositories } })
+      }
       const after = parseWholeNumber(url.searchParams.get("after"), "after", Number.MAX_SAFE_INTEGER)
       const wait = parseWholeNumber(url.searchParams.get("wait"), "wait", MAX_WAIT_SECONDS)
       const result = await this.log.pull(after, wait * 1000)

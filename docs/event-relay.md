@@ -49,9 +49,9 @@ Each agent's webhook secret is `ops/ouro/event-relay-github-<agent>` in Slugger'
 ouro vault share --agent slugger --item ops/ouro/event-relay-github-<agent> --why "<who asked, and why>"
 ```
 
-Only Slugger hears every repository. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in the same script, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one. Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 13,400 of those came from the six repositories Ouroboros asked for. At 14 KB each, those come to about 2.6 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
+Only Slugger hears every repository. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in `apps/event-relay/src/agent-repos.ts`, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one; an agent can [ask the relay for its list](#which-repositories-send-an-agent-github-events). Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 13,400 of those came from the six repositories Ouroboros asked for. At 14 KB each, those come to about 2.6 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
 
-To add a repository, add it to `AGENT_REPOS` and merge. The GitHub account that `gh` uses on Slugger's Mac must administer it: a refusal stops the run for that agent, and the repositories after it are skipped.
+To add a repository, add it to `AGENT_REPOS` and merge. That also deploys the Workers, because the relay [answers from the same list](#which-repositories-send-an-agent-github-events). The GitHub account that `gh` uses on Slugger's Mac must administer it: a refusal stops the run for that agent, and the repositories after it are skipped.
 
 To add an agent, do this in order, because the daily run makes its webhooks as soon as `AGENT_REPOS` lists it:
 
@@ -87,6 +87,22 @@ App Store Connect webhooks are never made by hand. `.github/workflows/appstore-h
 ```
 
 `cursor` is the highest `seq` returned, or `after` when there are none. With none and `wait > 0`, the request stays open until an event arrives or `wait` seconds pass. One answer carries at most 1,000 events and about 8 MiB of payload; pull again with the new cursor for the rest. `seq` only grows, by one for each event stored, so a hole in it is always an event dropped by the limits above. A reader has missed exactly `cursor - after - events.length` events in each answer. A reader that sends no `after` gets every event still kept, some of them days old, so tell new from old by `received_at_ms`. A wrong token is 401.
+
+### Which repositories send an agent GitHub events
+
+`GET /v1/agents/:agent/sources` with `Authorization: Bearer <pull token>`. It covers only the agent asking:
+
+```json
+{ "agent": "ouroboros", "github": { "configured": true, "repositories": ["ourostack/ouroboros", "ourostack/desk"] } }
+```
+
+- `configured`: the relay holds a GitHub secret for this agent. Without one it refuses every GitHub webhook for it.
+- `repositories`: every repository listed for the agent in `AGENT_REPOS`, as `owner/repo`; `[]` when none is. Compare names without case.
+- `repositories: null`: the relay doesn't know the whole list, so it can't say that a repository sends nothing. That is Slugger, whose list is read from GitHub each day.
+
+A missing or wrong token, another agent's included, is 401, and an unknown agent is 404. A relay from before this route answers 404 too.
+
+This is the list, not a look at GitHub, so the two can differ for a while. A repository just added to `AGENT_REPOS` gets its webhook at the next daily run, within a day, or later if GitHub refuses it. One just taken out keeps sending until its webhook is deleted.
 
 ### Health
 

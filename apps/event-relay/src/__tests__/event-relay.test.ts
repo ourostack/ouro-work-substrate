@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { describe, expect, it } from "vitest"
+import { AGENT_REPOS } from "../agent-repos"
 import { DEFAULT_LIMITS, EventLog, signatureMatches, type SqlLike } from "../event-log"
 import { AgentEventsHandler, createEventRelayWorker, hookQuery, MAX_BODY_BYTES, type EventRelayEnv } from "../worker"
 
@@ -38,7 +39,9 @@ function relay(now?: () => number) {
     call(`/v1/agents/${agent}`, { method: "PUT", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body) })
   const pull = (agent: string, query = "", token = PULL) =>
     call(`/v1/events/${agent}${query}`, { headers: { authorization: `Bearer ${token}` } })
-  return { call, register, pull, objects }
+  const sources = (agent: string, token = PULL) =>
+    call(`/v1/agents/${agent}/sources`, { headers: { authorization: `Bearer ${token}` } })
+  return { call, register, pull, sources, objects }
 }
 
 function github(body: string, secret: string, headers: Record<string, string> = {}): RequestInit {
@@ -77,6 +80,43 @@ describe("event relay", () => {
     expect((await call("/v1/events/a", { method: "POST" })).status).toBe(405)
     expect((await call("/v1/hooks/Bad_Name/github", { method: "POST" })).status).toBe(404)
     expect((await call("/v1/events/-bad")).status).toBe(404)
+    expect((await call("/v1/agents/a/sources", { method: "PUT" })).status).toBe(405)
+    expect((await call("/v1/agents/-bad/sources")).status).toBe(404)
+    expect((await call("/v1/agents/a/secrets")).status).toBe(404)
+  })
+
+  it("tells an agent which repositories send it GitHub events", async () => {
+    const { register, sources } = relay()
+    const secrets = { github: "gh" }
+    await register("ouroboros", { pull_token_sha256: PULL_SHA, secrets })
+    const listed = await sources("ouroboros")
+    expect(listed.status).toBe(200)
+    expect(AGENT_REPOS.ouroboros).toContain("ourostack/ouroboros")
+    expect(await listed.json()).toEqual({ agent: "ouroboros", github: { configured: true, repositories: AGENT_REPOS.ouroboros } })
+
+    // Slugger hears every repository, and the relay doesn't know them all: null, never an empty list.
+    await register("slugger", { pull_token_sha256: PULL_SHA, secrets })
+    expect(await (await sources("slugger")).json()).toEqual({ agent: "slugger", github: { configured: true, repositories: null } })
+
+    // An agent with no list hears none, even one named after something every object has.
+    await register("constructor", { pull_token_sha256: PULL_SHA, secrets: { appstore: "apple" } })
+    expect(await (await sources("constructor")).json()).toEqual({ agent: "constructor", github: { configured: false, repositories: [] } })
+  })
+
+  it("answers sources only to the agent asking, with its own pull token", async () => {
+    const { call, register, sources } = relay()
+    const sha = (token: string) => createHash("sha256").update(token).digest("hex")
+    await register("ouroboros", { pull_token_sha256: sha("ouroboros-token"), secrets: { github: "gh" } })
+    await register("slugger", { pull_token_sha256: sha("slugger-token"), secrets: { github: "gh" } })
+    expect((await sources("ouroboros", "ouroboros-token")).status).toBe(200)
+    for (const token of ["slugger-token", "wrong", ADMIN]) {
+      const refused = await sources("ouroboros", token)
+      expect(refused.status).toBe(401)
+      expect(await refused.text()).not.toContain("ourostack/")
+    }
+    expect((await sources("slugger", "ouroboros-token")).status).toBe(401)
+    expect((await call("/v1/agents/ouroboros/sources")).status).toBe(401)
+    expect((await sources("ghost", "ouroboros-token")).status).toBe(404)
   })
 
   it("registers agents behind the admin token and returns hook URLs", async () => {
