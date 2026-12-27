@@ -149,6 +149,10 @@ async function newestNativeMail(blobs: BlobContainer, agentId: string) {
     .filter((parts) => parts[1] === "native")
     .map((parts) => parts[4]!.replace(/\.json$/, ""))
     .slice(0, MAIL_READ_LIMIT)
+  return sealedMail(blobs, ids)
+}
+
+async function sealedMail(blobs: BlobContainer, ids: string[]) {
   const records = await Promise.all(ids.map((id) => readJsonBlob<StoredMailMessage>(blobs, `messages/${id}.json`)))
   return records.flatMap((record) => record ? [{
     messageId: record.value.id,
@@ -159,6 +163,39 @@ async function newestNativeMail(blobs: BlobContainer, agentId: string) {
     authentication: record.value.authentication ?? null,
     encrypted: record.value.privateEnvelope,
   }] : [])
+}
+
+// What one sender wrote that started nothing when it came, because nobody had let them in or they were turned away:
+// oldest first, however old. `sense-mail` asks when it lets someone in. The index doesn't name the sender, so each
+// waiting message is opened to see. `next` goes back as `after` for the rest.
+const WAITING_MAIL_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/senders\/([^/]+)\/messages$/
+// Chosen by the agent fixing ouroboros#4079 on 2026-12-27: a Worker request may make 1,000 storage calls, so 200 leaves
+// ample room, and 25 sealed messages at once is what the read door above already holds in memory.
+const WAITING_MAIL_SCAN = 200
+const WAITING_MAIL_BATCH = 25
+
+async function waitingMailFrom(blobs: BlobContainer, agentId: string, sender: string, after: string | null) {
+  const names = (await blobs.list(`message-index/${agentId}/`))
+    .map((name) => name.slice(`message-index/${agentId}/`.length))
+    .filter((name) => /^[^_]+__native__(screener|discarded)__/.test(name) && (!after || name < after))
+    .reverse()
+  const messages: Awaited<ReturnType<typeof sealedMail>> = []
+  let opened = 0
+  while (opened < names.length && opened < WAITING_MAIL_SCAN && messages.length < WAITING_MAIL_BATCH) {
+    const batch = names.slice(opened, opened + WAITING_MAIL_BATCH)
+    const mail = await sealedMail(blobs, batch.map((name) => name.split("__")[4]!.replace(/\.json$/, "")))
+    messages.push(...mail.filter((message) => isFrom(message.sender, sender)))
+    opened += batch.length
+  }
+  return { messages, next: opened < names.length ? names[opened - 1]! : null }
+}
+
+function isFrom(mailFrom: string, sender: string): boolean {
+  try {
+    return normalizeMailAddress(mailFrom) === sender
+  } catch {
+    return false // nothing proves who wrote it, so no decision on an address reaches it
+  }
 }
 
 // The decision door: lets a sender in to the agent's own mailbox, or turns one away. The newest decision goes first,
@@ -205,8 +242,9 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     const mailReadAgent = request.method === "GET" ? pathname.match(MAIL_READ_PATH)?.[1] : undefined
 
     const senderDecision = request.method === "PUT" ? pathname.match(SENDER_PATH) : null
+    const waitingMail = request.method === "GET" ? pathname.match(WAITING_MAIL_PATH) : null
 
-    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject && !mailReadAgent && !senderDecision) {
+    if (!isEnsure && !isRotate && !isOutboundSend && !isBlobList && !isBlobObject && !mailReadAgent && !senderDecision && !waitingMail) {
       return json(404, { ok: false, error: "not found" })
     }
     if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
@@ -214,6 +252,11 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     if (mailReadAgent) {
       const [messages, { registry }] = await Promise.all([newestNativeMail(options.blobs, mailReadAgent), options.registry.read()])
       return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === mailReadAgent) })
+    }
+
+    if (waitingMail) {
+      const sender = fromRequest(() => normalizeMailAddress(decodeURIComponent(waitingMail[2]!)))
+      return json(200, { ok: true, ...await waitingMailFrom(options.blobs, waitingMail[1]!, sender, url.searchParams.get("after")) })
     }
 
     if (senderDecision) {
