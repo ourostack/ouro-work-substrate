@@ -1,23 +1,11 @@
 // Points our GitHub repositories at the event relay, each with the same events. An event missing from a webhook is never
 // sent, so a monitor waiting for it hears nothing and nothing fails (docs/event-relay.md). Slugger runs it daily;
 // a run that finds nothing to change writes nothing.
+import { AGENT_REPOS, HEARS_EVERY_REPO } from "../apps/event-relay/src/agent-repos.ts"
 
+export { AGENT_REPOS } // Slugger's daily run reads it from here.
 export const EVENTS = ["check_suite", "issue_comment", "issues", "pull_request", "pull_request_review"]
 const hookUrl = (agent: string) => `https://events.ouro.bot/v1/hooks/${agent}/github`
-/**
- * The agents besides Slugger that hear GitHub, and only the repositories each works in: every one of ours would store
- * about 28,600 events a day (docs/event-relay.md) for each of them. Each agent has a webhook secret of its own.
- */
-export const AGENT_REPOS: Record<string, string[]> = {
-  ouroboros: [
-    "ourostack/ouroboros",
-    "ourostack/desk",
-    "ourostack/housesitter",
-    "ourostack/shepherd",
-    "ourostack/.github",
-    "arimendelow/desk",
-  ],
-}
 /** Where the repositories are listed, and whether one with no webhook gets one: every one of ours in an organization. */
 const LISTS = [
   { path: "orgs/ourostack/repos", create: true },
@@ -64,7 +52,7 @@ export async function wireGithubHooks(token: string, secret: string, fetcher: ty
       const repos: Repo[] = await github("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`)
       more = repos.length === 100
       for (const repo of repos.filter((r) => !r.archived)) {
-        if (await wireRepo(github, repo.full_name, "slugger", secret, create && !repo.fork)) changed.push(repo.full_name)
+        if (await wireRepo(github, repo.full_name, HEARS_EVERY_REPO, secret, create && !repo.fork)) changed.push(repo.full_name)
       }
     }
   }
