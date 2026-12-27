@@ -45,7 +45,7 @@ GH_TOKEN=$(gh auth token) HOOK_SECRET=$(jq -r .github ~/AgentBundles/slugger.our
     console.log("changed:", await wireGithubHooks(process.env.GH_TOKEN, process.env.HOOK_SECRET))'
 ```
 
-That gives webhooks to Slugger alone. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in the same script, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one. Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 12,300 of those came from ourostack/ouroboros, ourostack/desk, arimendelow/desk, ourostack/housesitter and ourostack/shepherd. At 14 KB each, those five come to about 2.4 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
+That gives webhooks to Slugger alone. Any other agent hears GitHub only from the repositories listed for it in `AGENT_REPOS` in the same script, through a second webhook with a secret of its own. An `on_event` watch on any other repository never fires, so list a repository before relying on one. Keep the list to what the agent works in: from 24 to 27 December 2026 the relay sent Slugger about 28,600 GitHub events a day, and 13,400 of those came from the six repositories Ouroboros asked for. At 14 KB each, those come to about 2.6 GB over 14 days. Never list a work repository: the relay keeps whole payloads.
 
 To add a repository, add it to `AGENT_REPOS`, merge, and run this on Slugger's Mac. The secret is `ops/ouro/event-relay-github-ouroboros` in Slugger's vault, with a copy in the shared vault that this reads without printing it:
 

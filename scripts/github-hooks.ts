@@ -9,7 +9,14 @@ const hookUrl = (agent: string) => `https://events.ouro.bot/v1/hooks/${agent}/gi
  * about 28,600 events a day (docs/event-relay.md) for each of them. Each agent has a webhook secret of its own.
  */
 export const AGENT_REPOS: Record<string, string[]> = {
-  ouroboros: ["ourostack/ouroboros"],
+  ouroboros: [
+    "ourostack/ouroboros",
+    "ourostack/desk",
+    "ourostack/housesitter",
+    "ourostack/shepherd",
+    "ourostack/.github",
+    "arimendelow/desk",
+  ],
 }
 /** Where the repositories are listed, and whether one with no webhook gets one: every one of ours in an organization. */
 const LISTS = [
