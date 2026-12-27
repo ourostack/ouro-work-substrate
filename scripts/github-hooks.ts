@@ -1,5 +1,5 @@
 // Points our GitHub repositories at the event relay, each with the same events. An event missing from a webhook is never
-// sent, so a monitor waiting for it hears nothing and nothing fails (docs/event-relay.md). Run it after changing EVENTS;
+// sent, so a monitor waiting for it hears nothing and nothing fails (docs/event-relay.md). Slugger runs it daily;
 // a run that finds nothing to change writes nothing.
 
 export const EVENTS = ["check_suite", "issue_comment", "issues", "pull_request", "pull_request_review"]
@@ -53,8 +53,8 @@ async function wireRepo(github: Github, repo: string, agent: string, secret: str
 }
 
 /**
- * Makes or corrects each of Slugger's webhooks, and returns the repositories it changed. Slugger runs this daily with
- * only its own secret, so it must never make another agent's webhook: the relay would refuse every delivery.
+ * Makes or corrects each of Slugger's webhooks, and returns the repositories it changed. It must never make another
+ * agent's webhook: each agent has its own secret, so the relay would refuse every delivery.
  */
 export async function wireGithubHooks(token: string, secret: string, fetcher: typeof fetch = fetch): Promise<string[]> {
   const github = githubApi(token, fetcher)
