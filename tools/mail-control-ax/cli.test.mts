@@ -55,7 +55,8 @@ function tokenFile(dir: string): string {
 }
 
 test("mailbox ensure posts the agent's id and owner to the service with the token from its file, and prints the new keys under --json", async () => {
-  const service = await serve(() => ({ status: 200, body: ensuredBody }));
+  const keys = { "mail-key-1": "made-up-private-key", "source-key-1": "made-up-source-private-key" };
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { out, err, stdio } = io();
@@ -66,7 +67,7 @@ test("mailbox ensure posts the agent's id and owner to the service with the toke
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test" });
     const result = JSON.parse(out.join("")) as { mailboxAddress: string; generatedPrivateKeys: string };
     assert.equal(result.mailboxAddress, "inbox-agent@ouro.example.test");
-    assert.deepEqual(JSON.parse(result.generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+    assert.deepEqual(JSON.parse(result.generatedPrivateKeys), keys);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
@@ -126,6 +127,22 @@ test("mailbox rotate-keys sends only the flags it was given, as the service name
     assert.equal(service.calls[0]?.path, "/v1/mailboxes/rotate-keys");
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", rotateMailbox: true, reason: "lost laptop" });
     assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+  } finally {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox rotate-keys hands over a delegated source key under --json", async () => {
+  const keys = { "source-key-1": "made-up-source-private-key" };
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
+  const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
+  try {
+    const { out, stdio } = io();
+    const code = await runCli(mailControlCli, ["mailbox", "rotate-keys", "inbox-agent", "--owner-email", "owner@example.test", "--rotate-source-grant", "--token-file", tokenFile(dir), "--url", service.url, "--json"], stdio);
+    assert.equal(code, 0);
+    assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test", rotateSourceGrant: true });
+    assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), keys);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });

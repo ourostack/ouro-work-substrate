@@ -88,14 +88,6 @@ function ensuredResult(payload: Record<string, unknown>): { mailboxAddress: stri
   };
 }
 
-type Result = ReturnType<typeof ensuredResult>;
-
-function textOf(result: Result): string {
-  const count = Object.keys(JSON.parse(result.generatedPrivateKeys) as Record<string, unknown>).length;
-  if (count === 0) return `Mailbox ${result.mailboxAddress} is ready. No new private keys were returned; earlier keys cannot be shown again. If a key is lost, see mail-control mailbox rotate-keys --help.`;
-  return `Mailbox ${result.mailboxAddress} is ready. ${count} new private key${count === 1 ? "" : "s"} returned.`;
-}
-
 function healthText(result: { domain: string; mailboxes: number; sourceGrants: number }): string {
   return `mail-control answers for ${result.domain}: ${result.mailboxes} mailboxes, ${result.sourceGrants} source grants.`;
 }
@@ -157,7 +149,7 @@ const commands = generated.commands.map((def) => {
       }
       return run(fromCli(twin as never, input));
     },
-    text: (result) => (def.name === "health" ? healthText(result as Parameters<typeof healthText>[0]) : textOf(result as Result)),
+    ...(def.name === "health" ? { text: (result: unknown) => healthText(result as Parameters<typeof healthText>[0]) } : {}),
   });
 });
 
