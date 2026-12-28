@@ -106,6 +106,8 @@ test("mailbox command help explains the one-time private key handoff", async () 
     if (command === "rotate-keys") {
       assert.match(out.join(""), /rotate-keys <agentId> --rotate-mailbox/);
       assert.match(out.join(""), /rotate-keys <agentId> --owner-email <email>\s+--rotate-source-grant/);
+    } else {
+      assert.ok(out.join("").split("\n").every((line) => line.length <= 100));
     }
   }
 });
@@ -223,4 +225,5 @@ test("overview points to the existing mail APIs", async () => {
   assert.equal(await runCli(mailControlCli, ["--help"], stdio), 0);
   assert.match(out.join(""), /does not read or send mail/);
   assert.match(out.join(""), /docs\/operations\.md/);
+  assert.ok(out.join("").split("\n").every((line) => line.length <= 100));
 });

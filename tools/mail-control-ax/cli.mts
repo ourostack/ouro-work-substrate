@@ -167,7 +167,7 @@ const commands = generated.commands.map((def) => {
           ]
         : [
             "mail-control mailbox ensure <agentId> --token-file <file> --url <address> --json",
-            "mail-control mailbox ensure <agentId> --owner-email <email> --token-file <file> --url <address> --json",
+            "mail-control mailbox ensure <agentId> --owner-email <email> --token-file <file> --json",
           ],
     run: (input, context) => {
       if (def.name !== "health" && !context.json) {
@@ -189,7 +189,9 @@ export const mailControlCli = defineCli({
   name: "mail-control",
   about: [
     "mail-control sets up mailboxes and rotates keys; it does not read or send mail.",
-    "For reading mail, sender decisions and sending, see https://github.com/ourostack/ouro-work-substrate/blob/main/docs/operations.md.",
+    "Set MAIL_CONTROL_URL or pass --url with each command.",
+    "For reading mail, sender decisions and sending, see:",
+    "https://github.com/ourostack/ouro-work-substrate/blob/main/docs/operations.md",
   ],
   exits,
   // Edit, delete and remove are not what this door does; each answer names the command that is.
