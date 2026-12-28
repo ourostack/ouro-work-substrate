@@ -1,5 +1,5 @@
 // The model behind the deciding agent: one that Cloudflare runs, asked in the shape OpenAI's chat API made common, which is
-// what Copilot's command line speaks. The agent's job asks here, so no key for a model is ever in that job.
+// what Copilot's command line speaks. The agent's job asks here, so it needs no key of Cloudflare's.
 import { BoardError } from "./board"
 import { logEvent } from "./log"
 import type { AiLike } from "./reader"
