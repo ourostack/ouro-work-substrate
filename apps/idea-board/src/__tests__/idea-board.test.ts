@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { hasVersion, isCutOf, PAGE, personFor, type Answer, type Other, type Page, type SqlLike, type Yours } from "../board"
-import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_WORDS } from "../worker"
+import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
+import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
 /** Cloudflare's SqlStorage shape over an in-memory SQLite database. */
 function memorySql(): SqlLike {
@@ -10,7 +10,8 @@ function memorySql(): SqlLike {
 }
 
 const HOUR = 60 * 60 * 1000
-const YES: Answer = { say: "yes", words: "a brick", line: "There'd be a brick on the wheel.", ask: false, bug: false }
+const JOB: Job = { title: "Mark a missed day on the wheel", body: "Show it where the day would be." }
+const YES: Answer = { say: "yes", words: "a brick", line: "There'd be a brick on the wheel.", ask: false, bug: false, job: JOB }
 const phoneId = (name: string) => name.padEnd(32, "x")
 const ideaId = (name: string) => `idea-${name}`.padEnd(16, "x")
 const PHOTO = Buffer.from("a photo").toString("base64")
@@ -34,7 +35,7 @@ function service() {
     },
   }
   const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, () => time)
-  const env = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler } }
+  const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, IDEAS_AGENT_TOKEN: "agents-only" }
   const worker = createIdeaBoardWorker()
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
     worker.fetch(new Request(`https://ideas.example.test/v1/boards/rehearsal${path}`, {
@@ -47,6 +48,15 @@ function service() {
     expect(response.status, `${method} ${path}`).toBe(200)
     return response.json() as Promise<any>
   }
+  /** One of our agents. */
+  const us = (method: string, path: string, body?: unknown, token = "agents-only") =>
+    worker.fetch(new Request(`https://ideas.example.test/v1/agents/boards${path}`, { method, headers: { authorization: `Bearer ${token}` }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), env)
+  const next = async () => (await (await us("POST", "/rehearsal/next", {})).json()) as { next: Waiting | null; beside: { id: string; words: string; state: string }[] }
+  /** What an answer came to: whether it counted, or the code it was refused with. */
+  const say = async (id: string, body: Record<string, unknown>) => {
+    const { done, code } = await (await us("POST", `/rehearsal/ideas/${id}/answer`, { round: 1, ...body })).json() as { done?: boolean; code?: string }
+    return done ?? code
+  }
   const send = (who: string, name: string, words = "a brick", photo?: string) => ok("POST", "/ideas", who, { id: ideaId(name), words, ...(photo ? { photo } : {}) }) as Promise<Yours>
   const reword = (who: string, name: string, words: string) => ok("PUT", `/ideas/${ideaId(name)}/words`, who, { words }) as Promise<Yours>
   const want = (who: string, name: string, wanted = true, query = "") => ok("PUT", `/ideas/${ideaId(name)}/want${query}`, who, { wanted }) as Promise<Other>
@@ -56,12 +66,12 @@ function service() {
     return [...yours, ...others].filter((item) => item.unseen)
   }
   const see = async (who: string, name: string, state: string) => ok("POST", "/seen", who, { ideas: [{ id: ideaId(name), state }] })
-  const answer = (name: string, given: Answer = YES, round = 1) => handler.board.answer(ideaId(name), round, given)
+  const answer = (name: string, given: Answer = YES, round = 1, from?: "deciding") => handler.board.answer(ideaId(name), round, given, from)
   const read = (...said: unknown[]) => {
     replies.push(...said)
     return handler.alarm()
   }
-  return { read, asked, alarms, now: () => time, board: handler.board, sql, env, worker, call, ok, send, reword, want, page, unseen, see, answer, pass: (ms: number) => { time += ms } }
+  return { us, next, say, read, asked, alarms, now: () => time, board: handler.board, sql, env, worker, call, ok, send, reword, want, page, unseen, see, answer, pass: (ms: number) => { time += ms } }
 }
 
 let output: string[]
@@ -135,9 +145,9 @@ describe("sending an idea", () => {
   it("tells its sender it's a no, being decided or kept off, and nobody else", async () => {
     const { send, page, unseen, answer } = service()
     await send("ann", "one", "give us money")
-    answer("one", { say: "deciding" })
+    answer("one", { say: "deciding", job: JOB })
     expect(await unseen("ann")).toMatchObject([{ state: "deciding", canChange: true }])
-    answer("one", { say: "no", reason: "It would change what this is." })
+    answer("one", { say: "no", reason: "It would change what this is." }, 1, "deciding")
     expect(await unseen("ann")).toMatchObject([{ state: "no", answer: "It would change what this is." }])
     await send("ann", "two", "something nasty")
     answer("two", { say: "kept", reason: "It's unkind." })
@@ -150,7 +160,7 @@ describe("sending an idea", () => {
   it("keeps something broken off the board, and still tells its sender when it's mended", async () => {
     const { board, send, page, unseen, answer } = service()
     await send("ann", "bug", "the wheel sticks")
-    answer("bug", { say: "yes", words: null, line: null, ask: false, bug: true })
+    answer("bug", { say: "yes", words: null, line: null, ask: false, bug: true, job: JOB })
     board.building(ideaId("bug"))
     expect((await page("bob")).others).toEqual([])
     board.isIn(ideaId("bug"), null, null)
@@ -202,9 +212,9 @@ describe("wanting one", () => {
   it("keeps an answer the phone never got as news, however late the seen", async () => {
     const { send, unseen, see, answer, sql } = service()
     await send("ann", "brick")
-    answer("brick", { say: "deciding" })
+    answer("brick", { say: "deciding", job: JOB })
     await unseen("ann")
-    answer("brick")
+    answer("brick", YES, 1, "deciding")
     await unseen("ann")
     await see("ann", "brick", "deciding")
     expect(await unseen("ann")).toMatchObject([{ state: "yes" }])
@@ -295,7 +305,7 @@ describe("the same idea twice", () => {
     board.join(ideaId("second"), 1, ideaId("first"))
     answer("first", { say: "kept", reason: "It has an address in it." })
     expect((await page("bob")).yours).toMatchObject([{ state: "sent", answer: null }])
-    expect(board.join(ideaId("second"), 2, ideaId("first"))).toBe(false)
+    expect(() => board.join(ideaId("second"), 2, ideaId("first"))).toThrow("isn't there any more")
     expect(answer("second", YES, 2)).toBe(true)
   })
 
@@ -313,11 +323,11 @@ describe("the same idea twice", () => {
   it("never joins an idea to itself, to one that's gone, to a joined one or after its words changed", async () => {
     const { board, send, page } = service()
     for (const [who, name] of [["ann", "a"], ["bob", "b"], ["cat", "c"]] as const) await send(who, name)
-    expect(board.join(ideaId("a"), 1, ideaId("a"))).toBe(false)
-    expect(board.join(ideaId("a"), 1, ideaId("none"))).toBe(false)
+    expect(() => board.join(ideaId("a"), 1, ideaId("a"))).toThrow("isn't there any more")
+    expect(() => board.join(ideaId("a"), 1, ideaId("none"))).toThrow("isn't there any more")
     expect(board.join(ideaId("a"), 2, ideaId("b"))).toBe(false)
     board.join(ideaId("a"), 1, ideaId("b"))
-    expect(board.join(ideaId("c"), 1, ideaId("a"))).toBe(false)
+    expect(() => board.join(ideaId("c"), 1, ideaId("a"))).toThrow("isn't there any more")
     // Joining the one others are joined to brings them along.
     expect(board.join(ideaId("b"), 1, ideaId("c"))).toBe(true)
     board.answer(ideaId("c"), 1, YES)
@@ -719,5 +729,233 @@ describe("reading an idea", () => {
     expect(alarms.at(-1)).toBe(now())
     await read()
     expect(asked).toHaveLength(21)
+  })
+})
+
+describe("what our agents do", () => {
+  const yes = { say: "yes", words: "a brick", line: "There'd be a brick on the wheel.", ask: true, bug: false, job: JOB }
+
+  it("lets nobody in without the token", async () => {
+    const { us, env, worker } = service()
+    expect((await worker.fetch(new Request("https://ideas.example.test/v1/agents/boards"), env)).status).toBe(401)
+    expect((await us("GET", "/rehearsal/waiting", undefined, "x")).status).toBe(401)
+    expect((await us("GET", "")).status).toBe(200)
+    expect(await (await us("GET", "")).json()).toMatchObject({ boards: [{ app: "rehearsal", owner: "Ari" }] })
+    for (const path of ["/nowhere/waiting", "/rehearsal/other", "/toString/waiting"]) expect((await us("GET", path)).status, path).toBe(path === "/rehearsal/other" ? 400 : 404)
+    expect((await us("GET", `/rehearsal/ideas/${BRICK}`)).status).toBe(404)
+    delete env.IDEAS_AGENT_TOKEN
+    expect((await us("GET", "", undefined, "")).status).toBe(503)
+  })
+
+  it("gives each idea to one agent, once it's been read, and to another if nothing comes of it", async () => {
+    const { send, read, next, say, page, pass, reword } = service()
+    await send("ann", "brick", "Hi, it's Ann. a brick", PHOTO)
+    expect((await next()).next).toBe(null)
+    await read({ ideas: [{ said: "Hi, it's Ann. a brick", kind: "idea", board: "a brick", same: 0 }] })
+    pass(1)
+    await send("bob", "snake", "a snake")
+    await read()
+    expect(await next()).toMatchObject({ next: { id: BRICK, round: 1, for: "answer", people: 1, photo: true, form: [{ kind: "idea", board: "a brick" }] }, beside: [] })
+    expect((await next()).next!.id).toBe(ideaId("snake"))
+    expect((await next()).next).toBe(null)
+    // New words are a new idea to look at.
+    await reword("bob", "snake", "a green snake")
+    await read()
+    expect((await next()).next).toMatchObject({ id: ideaId("snake"), round: 2 })
+    pass(HOUR / 3)
+    expect((await next()).next!.id).toBe(BRICK)
+    expect(await say(BRICK, yes)).toBe(true)
+    expect((await page("ann")).yours[0]).toMatchObject({ state: "asked", words: "a brick" })
+    expect(await next()).toMatchObject({ next: { id: ideaId("snake") }, beside: [{ id: BRICK, words: "a brick: There'd be a brick on the wheel.", state: "asked" }] })
+    expect(await say(ideaId("snake"), { round: 2, say: "same", as: BRICK })).toBe(true)
+    expect((await next()).next).toBe(null)
+  })
+
+  it("refuses an answer that says more than it may", async () => {
+    const { send, read, say, page } = service()
+    const long = "please could the wheel show me a brick on any day that I missed"
+    await send("ann", "brick", long)
+    await read()
+    const refused: [Record<string, unknown>, string][] = [
+      [{ say: "maybe" }, "bad_say"],
+      [{ say: "yes" }, "bad_words"],
+      [{ ...yes, words: null, line: "See https://evil.example" }, "bad_line"],
+      [{ ...yes, words: null, line: "Call 555 010 0199" }, "bad_line"],
+      [{ ...yes, words: null, line: "x".repeat(200) }, "bad_line"],
+      [{ ...yes, words: null, ask: "yes" }, "bad_ask"],
+      [{ ...yes, words: null, job: undefined }, "bad_title"],
+      [{ ...yes, words: null, job: { title: "Bricks", body: "They said: The wheel show me, a BRICK!" } }, "quotes_them"],
+      [{ ...yes, words: null, job: { title: "Bricks", body: "Write to ann@example.test" } }, "bad_job"],
+      [{ ...yes, words: "a nice brick" }, "not_their_words"],
+      [{ say: "no", reason: " " }, "bad_reason"],
+      [{ say: "kept", reason: "It's unkind.", stop: 1 }, "bad_stop"],
+      [{ say: "same" }, "bad_as"],
+      [{ say: "no", reason: "No.", for: "anybody" }, "bad_for"],
+      [{ say: "stays", for: "report", round: "1" }, "bad_round"],
+      [{ say: "no", for: "report" }, "bad_say"],
+    ]
+    for (const [body, code] of refused) expect(await say(BRICK, body), JSON.stringify(body)).toBe(code)
+    expect((await page("ann")).yours[0]!.state).toBe("sent")
+    // Answers to words since changed, or to nothing at all, do nothing.
+    expect(await say(BRICK, { say: "no", reason: "Not this.", round: 2 })).toBe(false)
+    expect(await say(ideaId("none"), { say: "no", reason: "Not this." })).toBe(false)
+    expect(await say(BRICK, { say: "no", reason: "The wheel stays plain." })).toBe(true)
+    // Something broken with no words in it goes straight to the queue.
+    await send("bob", "emoji", "🧱🧱")
+    await read()
+    expect(await say(ideaId("emoji"), { ...yes, words: null, line: null, ask: false, bug: true })).toBe(true)
+  })
+
+  it("keeps what's for the owner apart, with one line to ask them", async () => {
+    const { send, read, next, say, us, page } = service()
+    await send("ann", "brick")
+    await read()
+    expect(await say(BRICK, { say: "deciding", job: JOB })).toBe(true)
+    expect((await next()).next).toBe(null)
+    expect(await (await us("GET", "/rehearsal/waiting")).json()).toMatchObject({ waiting: [{ id: BRICK, for: "owner", job: JOB }] })
+    expect((await page("ann")).yours[0]).toMatchObject({ state: "deciding", line: null })
+    await send("bob", "snake", "a snake")
+    await read()
+    expect((await next()).beside).toEqual([{ id: BRICK, words: JOB.title, state: "deciding" }])
+    // A late answer from somebody who isn't the owner changes nothing.
+    expect(await say(BRICK, { ...yes, ask: false })).toBe(false)
+    expect(await say(BRICK, { say: "deciding", job: JOB, for: "owner" })).toBe("bad_say")
+    expect(await say(BRICK, { ...yes, ask: false, for: "owner" })).toBe(true)
+    expect(await say(ideaId("snake"), { say: "no", reason: "No snakes.", for: "owner" })).toBe(false)
+  })
+
+  it("hands an idea on whole when the one it joined is taken back", async () => {
+    const { send, read, say, ok, page, us } = service()
+    await send("ann", "brick")
+    await send("bob", "same", "a brick please")
+    await read()
+    await say(BRICK, { ...yes, line: null, words: "a brick", ask: false })
+    await say(ideaId("same"), { say: "deciding", job: { title: "Ask about bricks", body: "Decide." } })
+    expect(await say(ideaId("same"), { say: "same", as: BRICK, for: "owner" })).toBe(true)
+    await ok("DELETE", "/ideas", "ann")
+    expect((await page("cat")).others).toEqual([])
+    expect((await page("bob")).yours).toMatchObject([{ state: "yes" }])
+    await send("cat", "other", "a door")
+    await read()
+    await us("POST", "/rehearsal/next", {})
+    expect(await say(ideaId("other"), { say: "same", as: BRICK })).toBe("not_there")
+    expect(await say(ideaId("other"), { say: "same", as: ideaId("other") })).toBe("not_there")
+    expect(await say(ideaId("other"), { say: "same", as: ideaId("same") })).toBe(true)
+  })
+
+  it("refuses a job that quotes a short idea, or one in a language without spaces", async () => {
+    const { send, read, say } = service()
+    const quoted = async (name: string, words: string, body: string) => {
+      await send("ann", name, words)
+      await read()
+      return say(ideaId(name), { say: "deciding", job: { title: "Bricks", body } })
+    }
+    expect(await quoted("short", "Ann Smith, Elm Street", "Asked by ann smith elm street.")).toBe("quotes_them")
+    expect(await quoted("cjk", "我叫王小明住在幸福路请加一块砖", "They wrote 王小明住在幸福路.")).toBe("quotes_them")
+    expect(await quoted("mixed", "iPhoneで王小明住在幸福路", "They wrote iPhoneで王小明住在幸福路.")).toBe("quotes_them")
+    expect(await quoted("long", "ケーキ屋の田中花子に", "They wrote ケーキ屋の田中花子に.")).toBe("quotes_them")
+    expect(await quoted("two", "dark mode", "Add a dark mode.")).toBe(true)
+  })
+
+  it("shows an agent what was refused before, and lets the sender put the news away", async () => {
+    const { send, read, next, say, ok, unseen, see } = service()
+    await send("ann", "snake", "a snake")
+    await read()
+    await say(ideaId("snake"), { say: "no", reason: "No snakes." })
+    // Nothing in this one is fit to show.
+    await send("cat", "door", "Elm St")
+    await read({ ideas: [{ said: "Elm St", kind: "idea", board: "", same: 0 }] })
+    await say(ideaId("door"), { say: "no", reason: "No doors." })
+    await send("ann", "brick")
+    await read()
+    await send("cat", "unread", "a wall")
+    await say(ideaId("unread"), { say: "no", reason: "No walls." })
+    expect((await next()).beside).toEqual([{ id: ideaId("snake"), words: "a snake", state: "no" }])
+    await say(BRICK, { ...yes, ask: false })
+    await see("ann", "brick", "yes")
+    await see("ann", "snake", "no")
+    await ok("POST", `/ideas/${BRICK}/report`, "bob")
+    await read()
+    await say(BRICK, { for: "report", say: "kept", reason: "It's unkind." })
+    expect(await unseen("ann")).toMatchObject([{ state: "kept" }])
+    await see("ann", "brick", "kept")
+    expect(await unseen("ann")).toEqual([])
+  })
+
+  it("reads an idea that was sent before the board could read", async () => {
+    const { send, sql } = service()
+    await send("ann", "brick")
+    sql.exec("DELETE FROM to_read")
+    expect(new Board(sql).readAt()).not.toBe(null)
+  })
+
+  it("looks at what's reported, and can take it down and stop whoever sent it", async () => {
+    const { send, read, next, say, ok, call, page, want, pass } = service()
+    await send("ann", "brick")
+    await read()
+    await say(BRICK, { ...yes, ask: false })
+    await want("cat", "brick")
+    await ok("POST", `/ideas/${BRICK}/report`, "bob")
+    expect((await next()).next).toBe(null)
+    await read()
+    expect((await next()).next).toMatchObject({ id: BRICK, for: "report", words: "a brick", people: 2 })
+    expect(await say(BRICK, { for: "report", say: "stays" })).toBe(true)
+    expect(await say(BRICK, { for: "report", say: "stays" })).toBe(false)
+    expect((await page("cat")).others).toHaveLength(1)
+    pass(HOUR)
+    await ok("POST", `/ideas/${BRICK}/report`, "dan")
+    await read()
+    expect((await next()).next!.for).toBe("report")
+    expect(await say(BRICK, { for: "report", say: "kept", reason: "It's unkind.", stop: true })).toBe(true)
+    expect((await page("cat")).others).toEqual([])
+    expect((await page("ann")).yours[0]).toMatchObject({ state: "kept", answer: "It's unkind.", line: null })
+    // Deleting everything doesn't let them back in.
+    expect((await call("PUT", `/ideas/${BRICK}/words`, "ann", { words: "again" })).status).toBe(403)
+    await ok("DELETE", "/ideas", "ann")
+    expect((await call("POST", "/ideas", "ann", { id: ideaId("more"), words: "more" })).status).toBe(403)
+  })
+
+  it("can take down what's left of an idea whose sender is gone, and stop somebody at the first answer", async () => {
+    const { send, read, next, say, ok, want, page, call } = service()
+    await send("ann", "brick")
+    await read()
+    await say(BRICK, { ...yes, ask: false })
+    await want("cat", "brick")
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await ok("POST", `/ideas/${BRICK}/report`, "bob")
+    await want("cat", "brick", false)
+    expect((await next()).next).toMatchObject({ id: BRICK, people: 0, form: null, words: null, line: "There'd be a brick on the wheel." })
+    expect(await say(BRICK, { for: "report", say: "kept", reason: "It's unkind.", stop: true })).toBe(true)
+    expect((await page("cat")).others).toEqual([])
+    await send("eve", "door", "a door for 12 Elm Street")
+    await read()
+    expect(await say(ideaId("door"), { say: "kept", reason: "It has an address in it." })).toBe(true)
+    await send("eve", "wall", "a wall")
+    await read()
+    await say(ideaId("wall"), { ...yes, words: "a wall", ask: false })
+    await ok("POST", `/ideas/${ideaId("wall")}/report`, "bob")
+    expect(await say(ideaId("wall"), { for: "report", say: "kept", reason: "It has an address in it." })).toBe(true)
+    await send("eve", "more", "more")
+    await send("dan", "nasty", "you are all worthless")
+    await read()
+    expect(await say(ideaId("nasty"), { say: "kept", reason: "It's unkind.", stop: true })).toBe(true)
+    expect((await call("POST", "/ideas", "dan", { id: ideaId("dans"), words: "more" })).status).toBe(403)
+    expect((await call("POST", "/ideas", "ann", { id: ideaId("late"), words: "more" })).status).toBe(200)
+  })
+
+  it("shows the photo to the agent and puts the drawing up", async () => {
+    const { us, send, read, say, page } = service()
+    await send("ann", "brick", "a brick", PHOTO)
+    await read()
+    const photo = await us("GET", `/rehearsal/ideas/${BRICK}/photo`)
+    expect(Buffer.from(await photo.arrayBuffer()).toString()).toBe("a photo")
+    expect((await us("GET", `/rehearsal/ideas/${ideaId("none")}/photo`)).status).toBe(404)
+    const draw = (body: unknown) => us("POST", `/rehearsal/ideas/${BRICK}/drawing`, body)
+    expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: false })
+    await say(BRICK, yes)
+    for (const wrong of [{ round: "1" }, { screen: "no!" }, { alone: 3 }, { says: 3 }, { says: " " }, { says: "x".repeat(200) }]) expect((await draw({ round: 1, ...drawingOf("brick"), ...wrong })).status).toBe(400)
+    expect((await draw({ filler: "x".repeat(MAX_DRAWING_BYTES) })).status).toBe(413)
+    expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: true })
+    expect((await page("ann")).yours[0]!.drawing).toMatchObject({ says: "A brick on the wheel" })
   })
 })

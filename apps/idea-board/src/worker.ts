@@ -1,5 +1,7 @@
 // Cloudflare Worker entrypoint for the idea board. The Worker checks the route, the app, the phone's id and the body's
 // size, then hands the request to the app's Durable Object, which owns its ideas. Contract: docs/idea-board.md.
+import { createHash, timingSafeEqual } from "node:crypto"
+import { answer, MAX_LINE } from "./agents"
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY } from "./boards"
 import { logEvent } from "./log"
@@ -9,6 +11,8 @@ export const MAX_WORDS = 2000
 /** A picture, in base64. One stored value holds 2 MB. */
 export const MAX_PHOTO = 1_900_000
 export const MAX_BODY_BYTES = 2_000_000
+/** A drawing is two pictures. */
+export const MAX_DRAWING_BYTES = 4_000_000
 
 const IDEA_ID = /^[0-9A-Za-z][0-9A-Za-z.-]{15,63}$/
 const PHONE_ID = /^[A-Za-z0-9_-]{32,128}$/
@@ -27,6 +31,8 @@ export interface DurableObjectNamespaceLike {
 
 export interface IdeaBoardEnv {
   IDEA_BOARDS: DurableObjectNamespaceLike
+  /** What our agents send. Unset, their door is shut. */
+  IDEAS_AGENT_TOKEN?: string
 }
 
 export interface DurableObjectStateLike {
@@ -53,11 +59,19 @@ function phone(request: Request): string | null {
   return id
 }
 
-async function readBody(request: Request): Promise<ArrayBuffer> {
-  const tooBig = new BoardError(413, "too_big", `that's over ${MAX_BODY_BYTES} bytes; send a smaller picture`)
-  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) throw tooBig
+const digest = (secret: string) => createHash("sha256").update(secret).digest()
+
+function checkAgent(request: Request, token: string | undefined): void {
+  if (!token) throw new BoardError(503, "no_agent_token", "IDEAS_AGENT_TOKEN isn't set on this Worker, so our agents can't be let in yet")
+  const sent = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? ""
+  if (!timingSafeEqual(digest(sent), digest(token))) throw new BoardError(401, "not_an_agent", "this needs Authorization: Bearer <IDEAS_AGENT_TOKEN>")
+}
+
+async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBuffer> {
+  const tooBig = new BoardError(413, "too_big", `that's over ${max} bytes; send a smaller picture`)
+  if (Number(request.headers.get("content-length") ?? "0") > max) throw tooBig
   const body = await request.arrayBuffer()
-  if (body.byteLength > MAX_BODY_BYTES) throw tooBig
+  if (body.byteLength > max) throw tooBig
   return body
 }
 
@@ -66,11 +80,16 @@ export function createIdeaBoardWorker() {
     async fetch(request: Request, env: IdeaBoardEnv): Promise<Response> {
       const parts = new URL(request.url).pathname.split("/").filter(Boolean)
       if (parts.length === 1 && parts[0] === "health") return Response.json({ ok: true, service: "ouro-idea-board" })
-      const app = parts[2] ?? ""
-      if (parts[0] !== "v1" || parts[1] !== "boards" || !Object.hasOwn(BOARDS, app)) return failure(404, "not_found", "no such board")
+      const agent = parts[1] === "agents"
+      const app = (agent ? parts[3] : parts[2]) ?? ""
       try {
-        phone(request)
-        const body = request.method === "PUT" || request.method === "POST" ? await readBody(request) : undefined
+        if (parts[0] === "v1" && agent) {
+          checkAgent(request, env.IDEAS_AGENT_TOKEN)
+          if (parts.length === 3 && parts[2] === "boards" && request.method === "GET") return Response.json({ boards: Object.entries(BOARDS).map(([name, board]) => ({ app: name, ...board })) })
+        }
+        if (parts[0] !== "v1" || parts[agent ? 2 : 1] !== "boards" || !Object.hasOwn(BOARDS, app)) throw new BoardError(404, "not_found", "no such board")
+        if (!agent) phone(request)
+        const body = request.method === "PUT" || request.method === "POST" ? await readBody(request, agent ? MAX_DRAWING_BYTES : MAX_BODY_BYTES) : undefined
         const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(body ? { body } : {}) })
         return await env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never).fetch(forwarded)
       } catch (error) {
@@ -98,8 +117,12 @@ function parseWords({ words }: Record<string, unknown>): string {
   return words.trim()
 }
 
+function isPicture(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_PHOTO && BASE64.test(value)
+}
+
 function parsePhoto({ photo = null }: Record<string, unknown>): string | null {
-  if (photo !== null && (typeof photo !== "string" || photo.length > MAX_PHOTO || !BASE64.test(photo))) {
+  if (photo !== null && !isPicture(photo)) {
     throw new BoardError(400, "bad_photo", `photo must be a base64 JPEG, up to ${MAX_PHOTO} characters`)
   }
   return photo
@@ -154,15 +177,42 @@ export class BoardHandler {
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
-    const [, , app, ...rest] = url.pathname.split("/").filter(Boolean) as [string, string, string, ...string[]]
+    const [, who, ...path] = url.pathname.split("/").filter(Boolean)
+    const agent = who === "agents"
+    const [app, ...rest] = (agent ? path.slice(1) : path) as [string, ...string[]]
     try {
-      const response = await this.handle(request, url, app, rest)
+      const response = agent ? await this.agent(request, rest) : await this.handle(request, url, app, rest)
       if (request.method !== "GET") await this.wake()
-      logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
+      logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, ...(agent ? { agent } : {}), method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
       return response
     } catch (error) {
       return rejected(error, app)
     }
+  }
+
+  /** What our agents do. The Worker has checked their token. */
+  private async agent(request: Request, rest: string[]): Promise<Response> {
+    const { board } = this
+    const what = `${request.method} ${[rest[0], ...rest.slice(2)].join("/")}`
+    if (what === "GET waiting") return Response.json({ waiting: board.waitingList() })
+    if (what === "POST next") {
+      const next = board.next()
+      return Response.json({ next, beside: next === null ? [] : board.beside(next.id) })
+    }
+    const id = parseId(rest[1])
+    if (what === "GET ideas/photo") return new Response(Buffer.from(board.photo(id), "base64"), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } })
+    if (what === "POST ideas/answer") {
+      const body = await readJson(request)
+      return Response.json({ done: this.state.storage.transactionSync(() => answer(board, id, body)) })
+    }
+    if (what === "POST ideas/drawing") {
+      const { round, screen, alone, says } = await readJson(request)
+      if (typeof round !== "number" || !isPicture(screen) || !isPicture(alone) || typeof says !== "string" || says.trim() === "" || says.length > MAX_LINE) {
+        throw new BoardError(400, "bad_drawing", `a drawing is {round, screen, alone, says}: two base64 PNGs of up to ${MAX_PHOTO} characters, and up to ${MAX_LINE} characters saying what's in it`)
+      }
+      return Response.json({ done: this.state.storage.transactionSync(() => board.draw(id, round, { screen, alone, says })) })
+    }
+    throw new BoardError(404, "not_found", "nothing there")
   }
 
   private async handle(request: Request, url: URL, app: string, rest: string[]): Promise<Response> {
@@ -179,6 +229,8 @@ export class BoardHandler {
     const { board } = this
     const address = (picture: string) => `${url.origin}/v1/boards/${app}/pictures/${picture}.png`
     const done = () => Response.json({ ok: true })
+    // One that fails half way leaves nothing changed.
+    const write = (change: () => void) => this.state.storage.transactionSync(change)
     const page = (find: string) => Response.json({ open: true, readBy: READ_BY, ...board.page(viewer, find, address) })
     const back = (idea: string) => Response.json(board.one(idea, viewer, address))
 
@@ -194,11 +246,11 @@ export class BoardHandler {
       if (what === "POST ideas") {
         const body = await readJson(request)
         const id = parseId(body.id)
-        board.send(id, person(), parseWords(body), parsePhoto(body))
+        write(() => board.send(id, person(), parseWords(body), parsePhoto(body)))
         return back(id)
       }
       if (what === "DELETE ideas") {
-        board.forget(person())
+        write(() => board.forget(person()))
         return done()
       }
       if (what === "POST find") {
@@ -216,13 +268,15 @@ export class BoardHandler {
     const id = parseId(rest[1])
     switch (what) {
       case "POST ideas/yes":
-        board.confirm(id, person())
+        write(() => board.confirm(id, person()))
         return back(id)
-      case "PUT ideas/words":
-        board.changeWords(id, person(), parseWords(await readJson(request)))
+      case "PUT ideas/words": {
+        const words = parseWords(await readJson(request))
+        write(() => board.changeWords(id, person(), words))
         return back(id)
+      }
       case "DELETE ideas":
-        board.takeBack(id, person())
+        write(() => board.takeBack(id, person()))
         return done()
       case "PUT ideas/want": {
         const { wanted } = await readJson(request)
@@ -232,7 +286,7 @@ export class BoardHandler {
         return back(id)
       }
       case "POST ideas/report":
-        board.report(id, person())
+        write(() => board.report(id, person()))
         return done()
       default:
         throw new BoardError(404, "not_found", "nothing there")

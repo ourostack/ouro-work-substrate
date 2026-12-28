@@ -22,13 +22,17 @@ export type State = "sent" | "asked" | "deciding" | "kept" | "no" | "idea" | "bu
 const CAN_CHANGE: readonly State[] = ["sent", "asked", "deciding"]
 const ANSWERED: readonly State[] = ["idea", "building", "in"]
 /** The order an idea goes through, so a late "seen" never takes somebody back to an earlier one. */
-const ORDER: readonly State[] = ["sent", "deciding", "asked", "kept", "idea", "building", "in", "no"]
+const ORDER: readonly State[] = ["sent", "deciding", "asked", "idea", "building", "in", "no", "kept"]
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 /** How many forms that break a rule it takes before the idea goes on without one. */
 const BAD_FORMS = 3
 /** How many tries of any kind, which takes about an hour. */
 const TRIES = 10
+/** How long one agent has with an idea before another is given it. */
+const GIVEN_MS = 20 * MINUTE_MS
+/** How many of the board's ideas an agent is shown beside the one it answers. */
+const BESIDE = 300
 /** The most characters of earlier ideas the model gets, newest first, so a big board still fits. */
 const MAX_OTHERS = 60_000
 
@@ -112,9 +116,37 @@ export interface Viewer {
 }
 
 export type Answer =
-  | { say: "yes"; words: string | null; line: string | null; ask: boolean; bug: boolean }
-  | { say: "no" | "kept"; reason: string }
-  | { say: "deciding" }
+  | { say: "yes"; words: string | null; line: string | null; ask: boolean; bug: boolean; job: Job }
+  | { say: "no"; reason: string }
+  | { say: "kept"; reason: string; stop?: boolean }
+  | { say: "deciding"; job: Job }
+
+/** What to build, in an agent's words. Its title is also the one line the owner is asked. */
+export interface Job {
+  title: string
+  body: string
+}
+
+export type ReportAnswer = { say: "stays" } | { say: "kept"; reason: string; stop?: boolean }
+
+/** Something our agents, or the owner, have to say something about. */
+export interface Waiting {
+  id: string
+  round: number
+  for: "answer" | "report" | "owner"
+  since: number
+  /** How many people want it, whoever sent it included. */
+  people: number
+  photo: boolean
+  /** What the model made of it. It came from a stranger's words, so it's no more to be trusted than they are. */
+  form: Read[] | null
+  words: string | null
+  line: string | null
+  job: Job | null
+}
+
+/** Reported since anybody last looked. */
+const UNSETTLED = "state <> 'kept' AND EXISTS (SELECT 1 FROM reports WHERE reports.idea = ideas.id AND at > COALESCE((SELECT at FROM looked WHERE looked.idea = ideas.id), -1))"
 
 export function personFor(phoneId: string): string {
   return createHash("sha256").update(phoneId).digest("hex")
@@ -166,8 +198,17 @@ export class Board {
     // The ideas one Send was split into. The first id is all a phone knows until it loads the page again.
     sql.exec("CREATE TABLE IF NOT EXISTS parts (n INTEGER PRIMARY KEY, part TEXT NOT NULL UNIQUE, whole TEXT NOT NULL)")
     sql.exec("CREATE INDEX IF NOT EXISTS parts_whole ON parts (whole)")
+    // What our agents were given, wrote and looked at.
+    sql.exec("CREATE TABLE IF NOT EXISTS given (idea TEXT PRIMARY KEY, what TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS jobs (idea TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
+    // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
+    sql.exec("CREATE TABLE IF NOT EXISTS stopped (person TEXT PRIMARY KEY) WITHOUT ROWID")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
     sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
+    // An idea sent before this board could read is read now.
+    sql.exec(`INSERT OR IGNORE INTO to_read (idea, tries, bad, next_at) SELECT id, 0, 0, sent_at FROM ideas
+      WHERE state = 'sent' AND joined_to IS NULL AND id NOT IN (SELECT idea FROM forms)`)
   }
 
   // What an app does
@@ -198,6 +239,7 @@ export class Board {
       return
     }
     if ([...this.sql.exec("SELECT id FROM gone WHERE id = ?", id)].length > 0) throw new BoardError(410, "taken_back", "that idea was taken back")
+    this.maySend(person)
     this.sql.exec(
       "INSERT INTO ideas (id, person, words, state, round, bug, sent_at, moved_at) VALUES (?, ?, ?, 'sent', 1, 0, ?, ?)", id, person, words, this.now(), this.now(),
     )
@@ -207,6 +249,7 @@ export class Board {
 
   /** New words replace the old ones and go round again. A picture that came with them stays. */
   changeWords(sent: string, person: string, words: string): void {
+    this.maySend(person)
     const parts = this.partsOf(sent)
     if (parts.length > 0 && parts.map((part) => part.words).join(" ") === squash(words)) return
     // Changing what was split replaces every part that has no answer yet.
@@ -359,9 +402,10 @@ export class Board {
   }
 
   // What happens to an idea. `round` is the one that was read, so an answer to words since changed does nothing.
+  // `from` is who it was with: once it's with the owner, only the owner's answer counts.
 
-  answer(id: string, round: number, answer: Answer): boolean {
-    const row = this.waiting(id, round)
+  answer(id: string, round: number, answer: Answer, from: "sent" | "deciding" = "sent"): boolean {
+    const row = this.waiting(id, round, from)
     if (!row) return false
     if (answer.say === "yes") {
       if (answer.words !== null && !isCutOf(answer.words, row.words!)) {
@@ -374,16 +418,78 @@ export class Board {
       this.sql.exec("UPDATE ideas SET reason = ? WHERE id = ?", answer.say === "deciding" ? null : answer.reason, id)
       this.move(id, answer.say)
       // Kept off is about one person's words, so whoever sent the same thing is read on their own.
-      if (answer.say === "kept") this.release(id)
+      if (answer.say === "kept") {
+        if (answer.stop) this.stop(row)
+        this.release(id)
+      }
     }
+    if ("job" in answer) this.sql.exec("INSERT OR REPLACE INTO jobs (idea, title, body) VALUES (?, ?, ?)", id, answer.job.title, answer.job.body)
     return true
   }
 
+  /** What comes of a report: the idea stays, or it's taken off the board for everybody. */
+  settle(id: string, round: number, answer: ReportAnswer): boolean {
+    const row = this.rows(`id = ? AND round = ? AND ${UNSETTLED}`, id, round)[0]
+    if (!row) return false
+    if (answer.say === "kept") {
+      this.rubOut(row)
+      this.sql.exec("UPDATE ideas SET reason = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL WHERE id = ?", answer.reason, id)
+      this.move(id, "kept")
+      if (answer.stop) this.stop(row)
+      this.release(id)
+    }
+    this.sql.exec("INSERT OR REPLACE INTO looked (idea, at) VALUES (?, ?)", id, this.now())
+    return true
+  }
+
+  /** Everything somebody has to say something about, oldest first. */
+  waitingList(): Waiting[] {
+    const read = "id NOT IN (SELECT idea FROM to_read)"
+    return [
+      ...this.rows(`state = 'sent' AND joined_to IS NULL AND ${read}`).map((row) => this.asWaiting(row, "answer", row.sent_at)),
+      ...this.rows(`${UNSETTLED} AND ${read}`).map((row) => this.asWaiting(row, "report", this.reportedAt(row.id))),
+      ...this.rows("state = 'deciding' AND joined_to IS NULL").map((row) => this.asWaiting(row, "owner", row.moved_at)),
+    ].sort((a, b) => a.since - b.since)
+  }
+
+  /** The next one for an agent. Nobody else is given it for a while, and an answer that comes later than that still counts. */
+  next(): Waiting | null {
+    const given = new Map(([...this.sql.exec("SELECT idea, what FROM given WHERE at > ?", this.now() - GIVEN_MS)] as { idea: string; what: string }[]).map(({ idea, what }) => [idea, what]))
+    const next = this.waitingList().find((one) => one.for !== "owner" && given.get(one.id) !== `${one.for} ${one.round}`)
+    if (!next) return null
+    this.sql.exec("INSERT OR REPLACE INTO given (idea, what, at) VALUES (?, ?, ?)", next.id, `${next.for} ${next.round}`, this.now())
+    return next
+  }
+
+  /** The ideas one might be the same as, newest first. */
+  beside(id: string): { id: string; words: string; state: State }[] {
+    return this.rows("id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') ORDER BY moved_at DESC, id", id)
+      .map((row) => ({ id: row.id, words: [row.board_words, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": ") || (this.form(row.id)?.[0]!.board ?? ""), state: row.state }))
+      .filter(({ words }) => words !== "")
+      .slice(0, BESIDE)
+  }
+
+  /** Everything typed, to check that nothing public quotes it. */
+  typed(id: string): string {
+    return this.rows("id = ?", id)[0]?.words ?? ""
+  }
+
+  /** The picture that came with an idea, as base64 JPEG. */
+  photo(id: string): string {
+    const [photo] = [...this.sql.exec("SELECT base64 FROM photos WHERE idea = ?", id)] as { base64: string }[]
+    if (!photo) throw new BoardError(404, "not_found", "no picture came with that idea")
+    return photo.base64
+  }
+
   /** The same as one that's there: whoever sent it hears everything about that one. */
-  join(id: string, round: number, other: string): boolean {
-    const row = this.waiting(id, round)
+  join(id: string, round: number, other: string, from: "sent" | "deciding" = "sent"): boolean {
+    const row = this.waiting(id, round, from)
+    if (!row) return false
     const target = this.rows("id = ?", other)[0]
-    if (!row || !target || target.id === id || target.joined_to !== null || target.state === "kept") return false
+    if (!target || target.id === id || target.joined_to !== null || target.state === "kept") {
+      throw new BoardError(409, "not_there", "the idea it's the same as isn't there any more, so answer this one again")
+    }
+    this.sql.exec("DELETE FROM jobs WHERE idea = ?", id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", other, id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE id = ?", other, id)
     // Theirs now follows that one, so a tap of theirs on it would tell them everything twice.
@@ -447,8 +553,34 @@ export class Board {
   }
 
   /** An idea still to be answered, in the round that was read. */
-  private waiting(id: string, round: number): Row | undefined {
-    return this.rows("id = ? AND round = ? AND joined_to IS NULL AND state IN ('sent', 'deciding')", id, round)[0]
+  private waiting(id: string, round: number, from: "sent" | "deciding"): Row | undefined {
+    return this.rows("id = ? AND round = ? AND joined_to IS NULL AND state = ?", id, round, from)[0]
+  }
+
+  private asWaiting(row: Row, what: Waiting["for"], since: number): Waiting {
+    return {
+      id: row.id, round: row.round, for: what, since, people: this.count(row.id, "") ?? 0,
+      photo: [...this.sql.exec("SELECT idea FROM photos WHERE idea = ?", row.id)].length > 0,
+      form: this.form(row.id), words: row.board_words, line: row.line, job: this.job(row.id),
+    }
+  }
+
+  private job(id: string): Job | null {
+    const [job] = [...this.sql.exec("SELECT title, body FROM jobs WHERE idea = ?", id)] as unknown as Job[]
+    return job ? { title: job.title, body: job.body } : null
+  }
+
+  private reportedAt(id: string): number {
+    const [{ at }] = [...this.sql.exec("SELECT MAX(at) AS at FROM reports WHERE idea = ?", id)] as [{ at: number }]
+    return at
+  }
+
+  private maySend(person: string): void {
+    if ([...this.sql.exec("SELECT person FROM stopped WHERE person = ?", person)].length > 0) throw new BoardError(403, "stopped", "you can't send ideas here any more")
+  }
+
+  private stop(row: Row): void {
+    if (row.person !== null) this.sql.exec("INSERT OR IGNORE INTO stopped (person) VALUES (?)", row.person)
   }
 
   private root(row: Row): Row {
@@ -603,7 +735,7 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    for (const table of ["shown", "forms"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["shown", "forms", "jobs", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.readSoon(id)
   }
 
@@ -614,7 +746,7 @@ export class Board {
 
   private remove(row: Row): void {
     const { id } = row
-    for (const table of ["photos", "to_read", "forms"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["photos", "to_read", "forms", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
     if (row.joined_to === null) {
       const onBoard = this.visible(row, null)
@@ -627,7 +759,7 @@ export class Board {
         this.rubOut(row)
       } else this.handOver(row)
     }
-    for (const table of ["wants", "shown", "reports"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["wants", "shown", "reports", "looked", "jobs"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM ideas WHERE id = ?", id)
   }
 
@@ -643,5 +775,6 @@ export class Board {
         (SELECT state, line, drawing, says, reason, bug, moved_at, in_version, in_spot, in_name FROM ideas WHERE id = ?), joined_to = NULL WHERE id = ?`, row.id, heir.id,
     )
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", heir.id, row.id)
+    this.sql.exec("UPDATE jobs SET idea = ? WHERE idea = ?", heir.id, row.id)
   }
 }
