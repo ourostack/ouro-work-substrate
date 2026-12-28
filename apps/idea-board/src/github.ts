@@ -1,6 +1,6 @@
 // The board and GitHub: starting the workflow whose agent answers ideas, and knowing that workflow when it calls.
 // The App is "Ouro Idea Boards". The workflow's file and branch are fixed here, because its token could start any other.
-import { createSign, createVerify, createPublicKey, type JsonWebKey } from "node:crypto"
+import { createSign, createVerify, createPublicKey, type webcrypto } from "node:crypto"
 import { BoardError } from "./board"
 
 const APP_ID = "6427222"
@@ -42,7 +42,7 @@ export async function startDeciding(privateKey: string, now: number, fetcher: Fe
   await github(fetcher, `/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, token, { ref: "main" })
 }
 
-let keys: { found: (JsonWebKey & { kid: string })[]; at: number } = { found: [], at: -Infinity }
+let keys: { found: (webcrypto.JsonWebKey & { kid: string })[]; at: number } = { found: [], at: -Infinity }
 
 /** For the tests: forgets GitHub's keys. */
 export function forgetKeys(): void {

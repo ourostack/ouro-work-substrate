@@ -83,7 +83,9 @@ const left = await decideAll({
     const response = await fetch(`${BOARDS}${path}`, {
       method, headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
-    return { status: response.status, json: () => response.json(), bytes: async () => new Uint8Array(await response.arrayBuffer()) }
+    // The parser's own error quotes what it couldn't read.
+    const json = () => response.json().catch(() => { throw new Error(`the board answered ${response.status} with something that isn't JSON`) })
+    return { status: response.status, json, bytes: async () => new Uint8Array(await response.arrayBuffer()) }
   },
   secrets: [process.env.COPILOT_GITHUB_TOKEN, ourToken].filter((secret) => secret !== undefined && secret !== ""),
   log: (line) => console.log(line),
