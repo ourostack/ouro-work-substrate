@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@ouro.bot/work-protocol": "0.1.0-alpha.1",
-    "postal-mime": "^4.2.1",
+    "postal-mime": "^4.3.0",
     "tldts": "^7.6.10"
   }
 }
