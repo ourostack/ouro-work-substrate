@@ -76,7 +76,20 @@ describe("handleControlRequest", () => {
     expect(Object.keys(rotated.body.generatedPrivateKeys)).toHaveLength(1)
     expect(rotated.body.mailbox.keyId).not.toBe(ensured.body.mailbox.keyId)
     const none = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", rotateMailbox: null })
-    expect(none).toEqual({ status: 400, body: { ok: false, error: "at least one key rotation target is required" } })
+    expect(none).toEqual({ status: 400, body: { ok: false, error: "choose rotateMailbox or rotateSourceGrant" } })
+  })
+
+  it("never creates a missing mailbox or source grant while rotating", async () => {
+    const { call, options } = setup()
+    const missing = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "missing", rotateMailbox: true })
+    expect(missing).toMatchObject({ status: 400, body: { error: "mailbox for missing not found; ensure it before rotating keys" } })
+    expect((await options.registry.read()).registry.mailboxes).toEqual([])
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
+    const before = (await options.registry.read()).registry
+    const grant = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", ownerEmail: "owner@example.test", rotateMailbox: true, rotateSourceGrant: true })
+    expect(grant).toMatchObject({ status: 400, body: { error: "source grant for ada not found; ensure it before rotating keys" } })
+    expect((await options.registry.read()).registry).toEqual(before)
+    expect((await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", rotateSourceGrant: true })).body.error).toContain("ownerEmail is required")
   })
 
   it("refuses requests without the admin token", async () => {
@@ -98,6 +111,8 @@ describe("handleControlRequest", () => {
       [{ agentId: "ada", ownerEmail: "nope" }, "ownerEmail must be a valid email address"],
       [{ agentId: "ada", source: "x".repeat(65) }, "source must be a string"],
       [{ agentId: "ada", sourceTag: 5 }, "sourceTag must be a string"],
+      [{ agentId: "ada", source: "gmail" }, "ownerEmail is required"],
+      [{ agentId: "ada", sourceTag: "work" }, "ownerEmail is required"],
     ]
     for (const [body, error] of cases) {
       const result = await call("POST", "/v1/mailboxes/ensure", body)
@@ -118,6 +133,8 @@ describe("handleControlRequest", () => {
 
   it("serves the mail sense its newest native mail, newest first, still sealed", async () => {
     const { call, blobs } = setup()
+    expect(await call("GET", "/v1/mail/missing/messages")).toEqual({ status: 404, body: { ok: false, error: "mailbox for missing not found" } })
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
     const sealed = { algorithm: "RSA-OAEP-SHA256+A256GCM", keyId: "k1", wrappedKey: "w", iv: "i", authTag: "t", ciphertext: "c" }
     const store = async (sortKey: string, kind: string, id: string, extra: Record<string, unknown> = {}) => {
       await blobs.put(`message-index/ada/${sortKey}__${kind}__imbox__~__${id}.json`, "{}")
@@ -188,10 +205,12 @@ describe("handleControlRequest", () => {
 
   it("lets a sender in or turns one away at the next read, and changes nothing the second time", async () => {
     const { call, blobs } = setup()
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
+    const registry = JSON.parse(new TextDecoder().decode((await blobs.get("registry/mailroom.json"))!.body))
     const stored = (id: string, agentId: string, value: string, action: string, scope = "native") =>
       ({ schemaVersion: 1, policyId: id, agentId, scope, match: { kind: "email", value }, action, reason: "earlier" })
     const kept = [stored("p_ari", "ada", "ari@example.test", "allow"), stored("p_all", "ada", "bo@example.test", "discard", "all"), stored("p_other", "eve", "bo@example.test", "discard")]
-    await blobs.put("registry/mailroom.json", JSON.stringify({ schemaVersion: 1, domain: DOMAIN, mailboxes: [], sourceGrants: [], senderPolicies: kept }))
+    await blobs.put("registry/mailroom.json", JSON.stringify({ ...registry, senderPolicies: kept }))
     const inForce = async () => (await call("GET", "/v1/mail/ada/messages")).body.senderPolicies
       .map((p: { match: { value: string }; action: string }) => `${p.action} ${p.match.value}`)
     const decide = (action: unknown, reason: unknown = "Ari asked", sender = "Bo@Example.test") =>
@@ -209,7 +228,7 @@ describe("handleControlRequest", () => {
     // Someone let in long ago is already let in, whoever was decided on since. A wider rule in front of a decision is
     // what decides, so deciding again goes in front of it.
     expect((await decide("allow", "x", "ari@example.test")).body.changed).toBe(false)
-    await blobs.put("registry/mailroom.json", JSON.stringify({ schemaVersion: 1, domain: DOMAIN, mailboxes: [], sourceGrants: [], senderPolicies: [kept[1], stored("p_bo", "ada", "bo@example.test", "allow")] }))
+    await blobs.put("registry/mailroom.json", JSON.stringify({ ...registry, senderPolicies: [kept[1], stored("p_bo", "ada", "bo@example.test", "allow")] }))
     expect((await decide("allow")).body.changed).toBe(true)
     expect(await inForce()).toEqual(["allow bo@example.test", "discard bo@example.test"])
 
@@ -221,6 +240,7 @@ describe("handleControlRequest", () => {
 
   it("starts the let-in list in a registry that has none", async () => {
     const { call } = setup()
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
     expect((await call("GET", "/v1/mail/ada/messages")).body.senderPolicies).toEqual([])
     expect((await call("PUT", "/v1/mail/ada/senders/bo@example.test", { action: "allow", reason: "Ari asked" })).body.changed).toBe(true)
   })

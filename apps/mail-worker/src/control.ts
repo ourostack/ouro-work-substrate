@@ -4,6 +4,7 @@ import {
   ensurePublicMailboxRegistry,
   normalizeMailAddress,
   rotatePublicMailboxRegistryKeys,
+  safeAddressPart,
   type MailroomPublicEnsureResult,
   type MailroomRegistry,
   type StoredMailMessage,
@@ -255,8 +256,13 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
 
     if (mailReadAgent) {
-      const [messages, { registry }] = await Promise.all([newestNativeMail(options.blobs, mailReadAgent), options.registry.read()])
-      return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === mailReadAgent) })
+      const agentId = safeAddressPart(mailReadAgent)
+      const { registry } = await options.registry.read()
+      if (!registry.mailboxes.some((mailbox) => mailbox.agentId === agentId)) {
+        return json(404, { ok: false, error: `mailbox for ${agentId} not found` })
+      }
+      const messages = await newestNativeMail(options.blobs, agentId)
+      return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === agentId) })
     }
 
     if (waitingMail) {
@@ -330,6 +336,7 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     const ownerEmail = emailField(body.ownerEmail)
     const source = textField(body.source, "source", 64, ownerEmail ? "hey" : undefined)
     const sourceTag = textField(body.sourceTag, "sourceTag", 64)
+    if (!ownerEmail && (source || sourceTag)) throw new BadRequest("ownerEmail is required when specifying source or sourceTag")
     const target = {
       agentId,
       domain: options.domain,
@@ -342,7 +349,19 @@ export async function handleControlRequest(request: Request, options: ControlOpt
       const rotateMailbox = booleanField(body.rotateMailbox, "rotateMailbox")
       const rotateSourceGrant = booleanField(body.rotateSourceGrant, "rotateSourceGrant")
       const reason = textField(body.reason, "reason", 256)
-      const result = await options.registry.update((registry) => fromRequest(() => rotatePublicMailboxRegistryKeys({ ...target, registry, rotateMailbox, rotateSourceGrant })))
+      if (!rotateMailbox && !rotateSourceGrant) throw new BadRequest("choose rotateMailbox or rotateSourceGrant")
+      if (rotateSourceGrant && !ownerEmail) throw new BadRequest("ownerEmail is required when rotating a source grant key")
+      const result = await options.registry.update((registry) => {
+        const normalizedAgent = safeAddressPart(agentId)
+        if (!registry.mailboxes.some((mailbox) => mailbox.agentId === normalizedAgent)) {
+          throw new BadRequest(`mailbox for ${normalizedAgent} not found; ensure it before rotating keys`)
+        }
+        if (ownerEmail && !registry.sourceGrants.some((grant) =>
+          grant.agentId === normalizedAgent && normalizeMailAddress(grant.ownerEmail) === ownerEmail && grant.source.toLowerCase() === source?.trim().toLowerCase())) {
+          throw new BadRequest(`source grant for ${normalizedAgent} not found; ensure it before rotating keys`)
+        }
+        return fromRequest(() => rotatePublicMailboxRegistryKeys({ ...target, registry, rotateMailbox, rotateSourceGrant }))
+      })
       logEvent({
         event: "mailbox_keys_rotated",
         message: "mailbox registry keys rotated",
