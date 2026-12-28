@@ -74,6 +74,25 @@ A refusal is `{"ok": false, "code", "error"}`:
 
 Words can be 2,000 characters, and a photo 1,900,000 characters of base64.
 
+## How an idea is read
+
+A model fills in a form about each idea as soon as it arrives, again when its words change, and again when somebody reports it. It runs in the service, on Cloudflare's own machines (`apps/idea-board/src/reader.ts`), so no Mac has to be on. It has no tools, and the form is all it can give back.
+
+The form has one entry for each separate thing they asked for:
+
+| Field | What it holds |
+| --- | --- |
+| `kind` | `idea`, `broken`, `nasty`, or `unsure` when no form came back right |
+| `said` | Their own words about this one |
+| `board` | `said` with whole words cut out, such as a name. Null when nothing is fit to show. |
+| `same` | The id of an earlier idea that asks for the same thing, or null |
+
+A program checks it: the `said` parts together must be exactly what the person typed, `board` must be `said` with nothing added, moved or changed, and `same` must be an idea that's really there. A form that breaks a rule is asked for again. When the model can't be reached, it's asked again after 1, 2, 4, 8 and then every 10 minutes. After three broken forms, or ten tries of any kind, the idea goes on as `unsure`. On a big board, `same` is looked for among the newest 60,000 characters of ideas.
+
+Two to five ideas in one Send become that many under "Yours", each with its part of the words, the photo and an `id` of its own. The `id` the phone made stays good for that Send: sending it again gives back the first part, taking it back takes back every part, and changing its words replaces every part that has no answer yet.
+
+The form is a suggestion. It came from a stranger's words, so it never answers an idea, joins two or puts anything on the board.
+
 ## What isn't here yet
 
-Nothing answers an idea yet, so each one stays `sent`, and a report only hides the idea from whoever made it. Reading, deciding, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+Nothing answers an idea yet, so each one is read and stays `sent`, and a report only hides the idea from whoever made it. Deciding, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.

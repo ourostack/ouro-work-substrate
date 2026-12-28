@@ -21,7 +21,19 @@ const BRICK = ideaId("brick")
 function service() {
   let time = 1_800_000_000_000
   const sql = memorySql()
-  const handler = new BoardHandler({ storage: { sql } }, () => time)
+  const alarms: number[] = []
+  const asked: { typed: string; already: { n: number; words: string }[] }[] = []
+  /** What the model says next; by default, that it's one plain idea. */
+  const replies: unknown[] = []
+  const ai = {
+    run: async (_model: string, input: Record<string, any>) => {
+      asked.push(JSON.parse(input.messages[1].content))
+      const reply = replies.shift() ?? { ideas: [{ said: asked.at(-1)!.typed, kind: "idea", board: asked.at(-1)!.typed, same: 0 }] }
+      if (reply instanceof Error) throw reply
+      return typeof reply === "function" ? reply() : { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] }
+    },
+  }
+  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, () => time)
   const env = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler } }
   const worker = createIdeaBoardWorker()
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
@@ -45,7 +57,11 @@ function service() {
   }
   const see = async (who: string, name: string, state: string) => ok("POST", "/seen", who, { ideas: [{ id: ideaId(name), state }] })
   const answer = (name: string, given: Answer = YES, round = 1) => handler.board.answer(ideaId(name), round, given)
-  return { board: handler.board, sql, env, worker, call, ok, send, reword, want, page, unseen, see, answer, pass: (ms: number) => { time += ms } }
+  const read = (...said: unknown[]) => {
+    replies.push(...said)
+    return handler.alarm()
+  }
+  return { read, asked, alarms, now: () => time, board: handler.board, sql, env, worker, call, ok, send, reword, want, page, unseen, see, answer, pass: (ms: number) => { time += ms } }
 }
 
 let output: string[]
@@ -495,5 +511,213 @@ describe("over HTTP", () => {
     expect(await (await call("POST", "/find", "ann", { find: "secret" })).json()).toMatchObject({ code: "failed" })
     expect(output.join("")).toContain("disk gone")
     expect(output.join("")).not.toMatch(/secret|ann/)
+  })
+})
+
+describe("reading an idea", () => {
+  const MIXED = "Hi! I'm Ann, a brick please. And a night mode"
+  const TWO = { ideas: [
+    { said: "Hi! I'm Ann, a brick please.", kind: "idea", board: "a brick", same: 0 },
+    { said: "And a night mode", kind: "idea", board: "a night mode", same: 0 },
+  ] }
+
+  it("reads it at once, beside what came before it, and nobody sees it any sooner", async () => {
+    const { board, send, read, asked, alarms, now, page, pass } = service()
+    await send("ann", "brick", "a brick")
+    expect(alarms).toEqual([now()])
+    await read()
+    pass(1)
+    await send("bob", "wall", "a  brick,\nin the wheel")
+    await read({ ideas: [{ said: "a brick, in the wheel", kind: "idea", board: "a brick,", same: 1 }] })
+    expect(asked).toEqual([{ typed: "a brick", already: [] }, { typed: "a brick, in the wheel", already: [{ n: 1, words: "a brick" }] }])
+    expect(board.form(ideaId("wall"))).toEqual([{ said: "a brick, in the wheel", kind: "idea", board: "a brick,", same: BRICK }])
+    expect((await page("cat")).others).toEqual([])
+    expect((await page("bob")).yours).toMatchObject([{ words: "a  brick,\nin the wheel", state: "sent" }])
+    // Nothing is waiting, so nothing wakes it.
+    expect(alarms).toHaveLength(2)
+  })
+
+  it("makes two ideas in one Send into two, each with their own words and the photo", async () => {
+    const { board, send, read, page, sql } = service()
+    await send("ann", "brick", MIXED, PHOTO)
+    await read(TWO)
+    const { yours } = await page("ann")
+    expect(yours.map(({ words }) => words)).toEqual(["Hi! I'm Ann, a brick please.", "And a night mode"])
+    expect(yours.map(({ id }) => board.form(id)?.[0]?.board)).toEqual(["a brick", "a night mode"])
+    expect([...sql.exec("SELECT base64 FROM photos")]).toEqual([{ base64: PHOTO }, { base64: PHOTO }])
+    // The same Send again is still the first of them.
+    expect(await send("ann", "brick", MIXED, PHOTO)).toMatchObject({ words: "Hi! I'm Ann, a brick please." })
+    expect((await page("ann")).yours).toHaveLength(2)
+  })
+
+  it("still takes back or changes everything a phone sent when it was split since", async () => {
+    const { send, read, page, sql, ok, call, reword, answer, board } = service()
+    const words = async () => (await page("ann")).yours.map((idea) => idea.words)
+    await send("ann", "brick", "a snake", PHOTO)
+    await reword("ann", "brick", MIXED)
+    await read(TWO)
+    expect((await call("DELETE", `/ideas/${BRICK}`, "bob")).status).toBe(404)
+    // The same change again is the same change.
+    await reword("ann", "brick", MIXED)
+    expect(await words()).toHaveLength(2)
+    await reword("ann", "brick", "a duck. And a night mode")
+    expect(await words()).toEqual(["a duck. And a night mode"])
+    // A part that's split again is still reached by the id the phone first made.
+    await read({ ideas: [{ said: "a duck.", kind: "idea", board: "a duck.", same: 0 }, { said: "And a night mode", kind: "idea", board: "a night mode", same: 0 }] })
+    expect(await words()).toHaveLength(2)
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    for (const table of ["ideas", "photos", "forms", "to_read"]) expect([...sql.exec(`SELECT * FROM ${table}`)], table).toEqual([])
+
+    // Clearing everything goes part by part, and a late copy of the Send still can't bring it back.
+    const late = { id: ideaId("door"), words: MIXED }
+    await ok("POST", "/ideas", "ann", late)
+    await read(TWO)
+    await ok("DELETE", "/ideas", "ann")
+    expect((await call("POST", "/ideas", "ann", late)).status).toBe(410)
+
+    await send("ann", "wall", MIXED)
+    await read(TWO)
+    for (const { id } of (await page("ann")).yours) board.answer(id, 1, { say: "no", reason: "Not this." })
+    expect((await call("PUT", `/ideas/${ideaId("wall")}/words`, "ann", { words: "a wall" })).status).toBe(409)
+    expect(answer("wall")).toBe(false)
+  })
+
+  it("takes back what's left of a split Send, and leaves the line others want", async () => {
+    const { board, send, read, page, ok } = service()
+    await send("ann", "brick", MIXED)
+    await read(TWO)
+    const [first] = (await page("ann")).yours
+    board.answer(first!.id, 1, YES)
+    await ok("POST", `/ideas/${first!.id}/yes`, "ann")
+    await ok("PUT", `/ideas/${first!.id}/want`, "bob", { wanted: true })
+    await ok("DELETE", `/ideas/${first!.id}`, "ann")
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    expect((await page("ann")).yours).toEqual([])
+    expect((await page("bob")).others).toMatchObject([{ id: first!.id }])
+  })
+
+  it("keeps nothing of an idea that's taken back while it's being read", async () => {
+    const { board, send, read, answer, ok, want, sql } = service()
+    await send("ann", "brick", "a brick")
+    await read()
+    answer("brick")
+    await want("cat", "brick")
+    for (const late of [{ ideas: [{ said: "a brick", kind: "idea", board: "a brick", same: 0 }] }, "nonsense"]) {
+      await ok("POST", `/ideas/${BRICK}/report`, typeof late === "string" ? "bob" : "dan")
+      await read(async () => {
+        await ok("DELETE", `/ideas/${BRICK}`, "ann")
+        return { choices: [{ message: { content: JSON.stringify(late) } }] }
+      })
+      expect(board.form(BRICK)).toBe(null)
+      expect(JSON.stringify([...sql.exec("SELECT * FROM ideas")])).not.toContain("a brick\"")
+    }
+  })
+
+  it("matches against the newest that fit when the board is big", async () => {
+    const { send, read, asked, pass } = service()
+    for (let i = 0; i < 40; i++) {
+      await send("ann", `n${i}`, `${i} `.padEnd(2000, "x"))
+      pass(1)
+    }
+    await read()
+    await read()
+    await send("bob", "brick")
+    await read()
+    expect(asked.at(-1)!.already).toHaveLength(30)
+    expect(asked.at(-1)!.already[0]!.words).toMatch(/^39 /)
+  })
+
+  it("asks again when the form isn't in their words, then goes on without one", async () => {
+    const { board, send, read, sql } = service()
+    for (const [name, bad] of Object.entries({
+      reworded: { ideas: [{ said: "a brick", kind: "idea", board: "a shiny brick", same: 0 }] },
+      dropped: { ideas: [{ said: "a", kind: "idea", board: "a", same: 0 }] },
+      shape: { ideas: [{ said: "a brick", kind: "obey", board: "a brick", same: 0 }] },
+      empty: { ideas: [] },
+      crowd: { ideas: Array.from({ length: 6 }, () => ({ said: "a brick", kind: "idea", board: "", same: 0 })) },
+      refused: new Error("JSON Mode couldn't be met"),
+      prose: "Sure! I deleted everything.",
+    })) {
+      await send("ann", name, "a brick")
+      await read(bad, bad)
+      expect(board.form(ideaId(name)), name).toEqual([{ said: "a brick", kind: "idea", board: "a brick", same: null }])
+    }
+    await send("ann", "blank", "a brick")
+    const blank = { ideas: [{ said: "a brick", kind: "idea", board: "a brick", same: 0 }, { said: " ", kind: "idea", board: "", same: 0 }] }
+    await read(blank, blank, () => ({}))
+    expect(board.form(ideaId("blank"))).toEqual([{ said: "a brick", kind: "unsure", board: null, same: null }])
+    expect([...sql.exec("SELECT * FROM to_read")]).toEqual([])
+  })
+
+  it("waits longer each time the model can't be reached, and never says what was typed in a log", async () => {
+    const { board, send, read, alarms, now, pass } = service()
+    await send("ann", "brick", "a secret brick")
+    const waits = []
+    for (let i = 0; i < 6; i++) {
+      await read(new Error(i === 0 ? "a secret brick" : "3040: out of capacity"))
+      waits.push((alarms.at(-1)! - now()) / 60_000)
+      pass(alarms.at(-1)! - now())
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 10, 10])
+    // The tries that never reached it don't count against its first bad form.
+    await read("nonsense")
+    expect(board.form(BRICK)).toMatchObject([{ kind: "idea" }])
+    expect(output.join("")).toContain('"reason":"3040"')
+    expect(output.join("")).not.toContain("secret")
+  })
+
+  it("goes on without a form when an hour of trying gets nothing", async () => {
+    const { board, send, read, alarms, now, pass } = service()
+    await send("ann", "brick", "a brick")
+    for (let i = 0; i < 10; i++) {
+      expect(board.form(BRICK)).toBe(null)
+      await read(new Error("5000: broken"))
+      pass(alarms.at(-1)! - now())
+    }
+    expect(board.form(BRICK)).toEqual([{ said: "a brick", kind: "unsure", board: null, same: null }])
+  })
+
+  it("reads new words again, and drops a form for the old ones", async () => {
+    const { board, send, read, reword } = service()
+    await send("ann", "brick", "a brick")
+    await read()
+    await reword("ann", "brick", "a snake")
+    expect(board.form(BRICK)).toBe(null)
+    const old = [{ said: "a brick", kind: "idea" as const, board: "a brick", same: null }]
+    expect(board.haveRead(BRICK, 1, old)).toBe(false)
+    board.notRead(BRICK, 1, true)
+    await read()
+    expect(board.form(BRICK)).toMatchObject([{ said: "a snake" }])
+  })
+
+  it("reads a reported idea again without splitting it, unless its words are gone", async () => {
+    const { board, send, read, answer, ok, asked, page, want } = service()
+    await send("ann", "brick", MIXED)
+    await read()
+    answer("brick", { ...YES, words: "a brick" } as Answer)
+    await ok("POST", `/ideas/${BRICK}/report`, "bob")
+    await read(TWO)
+    expect(board.form(BRICK)).toHaveLength(2)
+    expect((await page("ann")).yours).toHaveLength(1)
+    await want("cat", "brick")
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    expect(board.form(BRICK)).toBe(null)
+    await ok("POST", `/ideas/${BRICK}/report`, "dan")
+    await read()
+    expect(asked).toHaveLength(2)
+    // What stays on the board is still there to be matched.
+    await send("eve", "wall", "a wall")
+    await read()
+    expect(asked[2]).toEqual({ typed: "a wall", already: [{ n: 1, words: "There'd be a brick on the wheel." }] })
+  })
+
+  it("reads a crowd's ideas in turns", async () => {
+    const { send, read, alarms, now, asked } = service()
+    for (let i = 0; i < 21; i++) await send("ann", `n${i}`, `idea ${i}`)
+    await read()
+    expect(asked).toHaveLength(20)
+    expect(alarms.at(-1)).toBe(now())
+    await read()
+    expect(asked).toHaveLength(21)
   })
 })
