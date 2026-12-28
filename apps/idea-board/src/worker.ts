@@ -30,7 +30,7 @@ export interface IdeaBoardEnv {
 }
 
 export interface DurableObjectStateLike {
-  storage: { sql: SqlLike; setAlarm(at: number): Promise<void> }
+  storage: { sql: SqlLike; setAlarm(at: number): Promise<void>; transactionSync<T>(change: () => T): T }
 }
 
 function failure(status: number, code: string, error: string): Response {
@@ -135,7 +135,7 @@ export class BoardHandler {
       const { id, round } = next
       try {
         const ideas = await read(this.ai, next)
-        this.board.haveRead(id, round, ideas)
+        this.state.storage.transactionSync(() => this.board.haveRead(id, round, ideas))
         logEvent({ component: "idea-board", event: "read", message: "read an idea", meta: { kinds: ideas.map(({ kind }) => kind), cut: ideas.some(({ said, board }) => said !== board), same: ideas.some(({ same }) => same !== null) } })
       } catch (error) {
         const badForm = error instanceof BadForm

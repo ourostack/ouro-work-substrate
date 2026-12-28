@@ -27,6 +27,10 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 /** How many forms that break a rule it takes before the idea goes on without one. */
 const BAD_FORMS = 3
+/** How many tries of any kind, which takes about an hour. */
+const TRIES = 10
+/** The most characters of earlier ideas the model gets, newest first, so a big board still fits. */
+const MAX_OTHERS = 60_000
 
 /** Most ideas each part of the board sends at once; `find` reaches the rest. */
 export const PAGE = 50
@@ -157,8 +161,11 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS shown (idea TEXT, person TEXT, state TEXT NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS reports (idea TEXT, person TEXT, at INTEGER NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
     // What's waiting to be read, and what came of it.
-    sql.exec("CREATE TABLE IF NOT EXISTS to_read (idea TEXT PRIMARY KEY, tries INTEGER NOT NULL, next_at INTEGER NOT NULL) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS to_read (idea TEXT PRIMARY KEY, tries INTEGER NOT NULL, bad INTEGER NOT NULL, next_at INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS forms (idea TEXT PRIMARY KEY, form TEXT NOT NULL) WITHOUT ROWID")
+    // The ideas one Send was split into. The first id is all a phone knows until it loads the page again.
+    sql.exec("CREATE TABLE IF NOT EXISTS parts (n INTEGER PRIMARY KEY, part TEXT NOT NULL UNIQUE, whole TEXT NOT NULL)")
+    sql.exec("CREATE INDEX IF NOT EXISTS parts_whole ON parts (whole)")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
     sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
   }
@@ -186,7 +193,7 @@ export class Board {
 
   /** Sends an idea. The phone makes its id, so the same Send twice is one idea. */
   send(id: string, person: string, words: string, photo: string | null): void {
-    if (this.rows("id = ?", id).length > 0) {
+    if (this.rows("id = ?", id).length > 0 || this.partsOf(id).length > 0) {
       this.own(id, person)
       return
     }
@@ -199,8 +206,14 @@ export class Board {
   }
 
   /** New words replace the old ones and go round again. A picture that came with them stays. */
-  changeWords(id: string, person: string, words: string): void {
-    const row = this.own(id, person)
+  changeWords(sent: string, person: string, words: string): void {
+    const parts = this.partsOf(sent)
+    if (parts.length > 0 && parts.map((part) => part.words).join(" ") === squash(words)) return
+    // Changing what was split replaces every part that has no answer yet.
+    const open = parts.filter((part) => part.person === person && CAN_CHANGE.includes(part.state))
+    const row = open[0] ?? this.own(sent, person)
+    for (const part of open.slice(1)) this.remove(part)
+    const { id } = row
     if (row.words === words) return
     if (row.joined_to === null && !CAN_CHANGE.includes(row.state)) {
       throw new BoardError(409, "answered", "that idea has its answer, so send the new words as a new idea")
@@ -252,8 +265,10 @@ export class Board {
   }
 
   takeBack(id: string, person: string): void {
-    if (this.rows("id = ?", id).length > 0) this.remove(this.own(id, person))
-    this.sql.exec("INSERT OR IGNORE INTO gone (id) VALUES (?)", id)
+    const rows = [...this.partsOf(id), ...this.rows("id = ?", id)]
+    if (rows.length > 0) this.own(id, person)
+    for (const row of rows) if (row.person === person) this.remove(row)
+    this.markGone(id)
   }
 
   /** Everything this phone ever sent, wanted, saw or reported. */
@@ -271,7 +286,7 @@ export class Board {
 
   /** One idea as this phone sees it. */
   one(id: string, viewer: Viewer, address: (picture: string) => string): Yours | Other {
-    const row = this.rows("id = ?", id)[0]
+    const row = this.partsOf(id)[0] ?? this.rows("id = ?", id)[0]
     if (row && row.person !== null && row.person === viewer.person) return this.yours(row, viewer, address)
     if (!row || !this.canSee(row, viewer.person)) throw new BoardError(404, "not_found", "no such idea")
     return this.other(row, viewer, address)
@@ -292,35 +307,45 @@ export class Board {
     const others = this.rows(
       "joined_to IS NULL AND state <> 'kept' AND (sent_at < ? OR (sent_at = ? AND id < ?)) ORDER BY moved_at DESC, id", row.sent_at, row.sent_at, row.id,
     )
-    return { id: row.id, round: row.round, words: row.words!, others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line)! })) }
+    let room = MAX_OTHERS
+    return {
+      id: row.id,
+      round: row.round,
+      words: row.words!,
+      others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line)! })).filter(({ words }) => (room -= words.length) >= 0),
+    }
   }
 
-  /** Keeps the filled-in form. Two ideas in one Send become two, each with its own part of the words. */
+  /** Keeps the filled-in form. Two ideas in one Send become two, each with its own part of the words. Run it in a transaction. */
   haveRead(id: string, round: number, ideas: Read[]): boolean {
-    const row = this.rows("id = ? AND round = ?", id, round)[0]
+    const row = this.beingRead(id, round)
     if (!row) return false
     this.sql.exec("DELETE FROM to_read WHERE idea = ?", id)
-    const split = ideas.length > 1 && row.state === "sent" && row.joined_to === null
-    this.keepForm(id, split ? ideas.slice(0, 1) : ideas)
-    if (!split) return true
-    this.sql.exec("UPDATE ideas SET words = ? WHERE id = ?", ideas[0]!.said, id)
-    for (const idea of ideas.slice(1)) {
+    if (ideas.length === 1 || row.state !== "sent" || row.joined_to !== null) {
+      this.sql.exec("INSERT OR REPLACE INTO forms (idea, form) VALUES (?, ?)", id, JSON.stringify(ideas))
+      return true
+    }
+    // Every part gets an id of its own, so the first one still means everything the phone sent with it.
+    for (const idea of ideas) {
       const part = randomUUID()
       this.sql.exec(
         "INSERT INTO ideas (id, person, words, state, round, bug, sent_at, moved_at) VALUES (?, ?, ?, 'sent', 1, 0, ?, ?)", part, row.person, idea.said, row.sent_at, row.moved_at,
       )
       this.sql.exec("INSERT INTO photos (idea, base64) SELECT ?, base64 FROM photos WHERE idea = ?", part, id)
-      this.keepForm(part, [idea])
+      this.sql.exec("INSERT INTO forms (idea, form) VALUES (?, ?)", part, JSON.stringify([idea]))
+      this.sql.exec("INSERT INTO parts (part, whole) VALUES (?, ?)", part, id)
     }
+    this.sql.exec("DELETE FROM photos WHERE idea = ?", id)
+    this.sql.exec("DELETE FROM ideas WHERE id = ?", id)
     return true
   }
 
-  /** The model couldn't be reached, or its form broke a rule. It's asked again, and an idea never waits on a form that can't be had. */
+  /** The model couldn't be reached, or its form broke a rule. It's asked again, and an idea never waits for ever. */
   notRead(id: string, round: number, badForm: boolean): void {
-    const row = this.rows("id = ? AND round = ?", id, round)[0]
+    const row = this.beingRead(id, round)
     if (!row) return
-    const [{ tries }] = [...this.sql.exec("UPDATE to_read SET tries = tries + 1 WHERE idea = ? RETURNING tries", id)] as [{ tries: number }]
-    if (badForm && tries >= BAD_FORMS) {
+    const [{ tries, bad }] = [...this.sql.exec("UPDATE to_read SET tries = tries + 1, bad = bad + ? WHERE idea = ? RETURNING tries, bad", badForm ? 1 : 0, id)] as [{ tries: number; bad: number }]
+    if (bad >= BAD_FORMS || tries >= TRIES) {
       this.haveRead(id, round, [{ kind: "unsure", said: squash(row.words!), board: null, same: null }])
       return
     }
@@ -394,11 +419,29 @@ export class Board {
   }
 
   private mine(person: string | null): Row[] {
-    return person === null ? [] : this.rows("person = ? ORDER BY sent_at DESC, id", person)
+    return person === null ? [] : this.rows("person = ? ORDER BY sent_at DESC, rowid", person)
+  }
+
+  /** A late copy of the Send must not bring it back, even when it went one part at a time. */
+  private markGone(id: string): void {
+    this.sql.exec("INSERT OR IGNORE INTO gone (id) VALUES (?)", id)
+    const [from] = [...this.sql.exec("SELECT whole FROM parts WHERE part = ?", id)] as { whole: string }[]
+    if (from && this.partsOf(from.whole).length === 0) this.markGone(from.whole)
+  }
+
+  /** What's left of an idea that was split, in the order it was typed. Empty when it wasn't. */
+  private partsOf(whole: string): Row[] {
+    const parts = [...this.sql.exec("SELECT part FROM parts WHERE whole = ? ORDER BY n", whole)] as { part: string }[]
+    return parts.flatMap(({ part }) => [...this.rows("id = ?", part), ...this.partsOf(part)])
+  }
+
+  /** An idea whose words are with the model now, unless they've changed or been taken back since. */
+  private beingRead(id: string, round: number): Row | undefined {
+    return this.rows("id = ? AND round = ? AND id IN (SELECT idea FROM to_read)", id, round)[0]
   }
 
   private own(id: string, person: string): Row {
-    const row = this.rows("id = ? AND person = ?", id, person)[0]
+    const row = [...this.partsOf(id), ...this.rows("id = ?", id)].find((found) => found.person === person)
     if (!row) throw new BoardError(404, "not_found", "no such idea of yours")
     return row
   }
@@ -546,11 +589,7 @@ export class Board {
   }
 
   private readSoon(id: string): void {
-    this.sql.exec("INSERT OR REPLACE INTO to_read (idea, tries, next_at) VALUES (?, 0, ?)", id, this.now())
-  }
-
-  private keepForm(id: string, ideas: Read[]): void {
-    this.sql.exec("INSERT OR REPLACE INTO forms (idea, form) VALUES (?, ?)", id, JSON.stringify(ideas))
+    this.sql.exec("INSERT OR REPLACE INTO to_read (idea, tries, bad, next_at) VALUES (?, 0, 0, ?)", id, this.now())
   }
 
   private rubOut(row: Row): void {

@@ -87,9 +87,9 @@ The form has one entry for each separate thing they asked for:
 | `board` | `said` with whole words cut out, such as a name. Null when nothing is fit to show. |
 | `same` | The id of an earlier idea that asks for the same thing, or null |
 
-A program checks it: the `said` parts together must be exactly what the person typed, `board` must be `said` with nothing added, moved or changed, and `same` must be an idea that's really there. A form that breaks a rule is asked for again, and after three the idea goes on as `unsure`. When the model can't be reached, it's asked again after 1, 2, 4, 8 and then every 10 minutes.
+A program checks it: the `said` parts together must be exactly what the person typed, `board` must be `said` with nothing added, moved or changed, and `same` must be an idea that's really there. A form that breaks a rule is asked for again. When the model can't be reached, it's asked again after 1, 2, 4, 8 and then every 10 minutes. After three broken forms, or ten tries of any kind, the idea goes on as `unsure`. On a big board, `same` is looked for among the newest 60,000 characters of ideas.
 
-Two ideas in one Send become two under "Yours", each with its part of the words and the photo.
+Two to five ideas in one Send become that many under "Yours", each with its part of the words, the photo and an `id` of its own. The `id` the phone made stays good for that Send: sending it again gives back the first part, taking it back takes back every part, and changing its words replaces every part that has no answer yet.
 
 The form is a suggestion. It came from a stranger's words, so it never answers an idea, joins two or puts anything on the board.
 
