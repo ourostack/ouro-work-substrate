@@ -3,6 +3,7 @@
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY } from "./boards"
 import { logEvent } from "./log"
+import { BadForm, read, type AiLike } from "./reader"
 
 export const MAX_WORDS = 2000
 /** A picture, in base64. One stored value holds 2 MB. */
@@ -13,6 +14,8 @@ const IDEA_ID = /^[0-9A-Za-z][0-9A-Za-z.-]{15,63}$/
 const PHONE_ID = /^[A-Za-z0-9_-]{32,128}$/
 const VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/
 const MAX_FIND = 200
+/** How many ideas one alarm reads before it sets the next. */
+const READS = 20
 /** What the phone shows, by the name it was sent under. */
 const SHOWN: Record<string, State> = { sent: "sent", asked: "asked", deciding: "deciding", kept: "kept", no: "no", yes: "idea", idea: "idea", building: "building", in: "in" }
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
@@ -27,7 +30,7 @@ export interface IdeaBoardEnv {
 }
 
 export interface DurableObjectStateLike {
-  storage: { sql: SqlLike }
+  storage: { sql: SqlLike; setAlarm(at: number): Promise<void>; transactionSync<T>(change: () => T): T }
 }
 
 function failure(status: number, code: string, error: string): Response {
@@ -120,8 +123,33 @@ function parseSeen({ ideas }: Record<string, unknown>): [string, State][] {
 export class BoardHandler {
   readonly board: Board
 
-  constructor(state: DurableObjectStateLike, now?: () => number) {
+  constructor(private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly now: () => number = Date.now) {
     this.board = new Board(state.storage.sql, now)
+  }
+
+  /** Reads what's waiting. An idea that can't be read now is tried again later, and the rest go on. */
+  async alarm(): Promise<void> {
+    for (let count = 0; count < READS; count++) {
+      const next = this.board.toRead()
+      if (next === null) break
+      const { id, round } = next
+      try {
+        const ideas = await read(this.ai, next)
+        this.state.storage.transactionSync(() => this.board.haveRead(id, round, ideas))
+        logEvent({ component: "idea-board", event: "read", message: "read an idea", meta: { kinds: ideas.map(({ kind }) => kind), cut: ideas.some(({ said, board }) => said !== board), same: ideas.some(({ same }) => same !== null) } })
+      } catch (error) {
+        const badForm = error instanceof BadForm
+        this.board.notRead(id, round, badForm)
+        // Only a code: the model's own message could quote what somebody typed.
+        logEvent({ level: "warn", component: "idea-board", event: "not_read", message: "an idea couldn't be read yet", meta: { reason: badForm ? error.message : String(error).match(/\b\d{4}\b/)?.[0] ?? "unknown" } })
+      }
+    }
+    await this.wake()
+  }
+
+  private async wake(): Promise<void> {
+    const at = this.board.readAt()
+    if (at !== null) await this.state.storage.setAlarm(Math.max(at, this.now()))
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -129,6 +157,7 @@ export class BoardHandler {
     const [, , app, ...rest] = url.pathname.split("/").filter(Boolean) as [string, string, string, ...string[]]
     try {
       const response = await this.handle(request, url, app, rest)
+      if (request.method !== "GET") await this.wake()
       logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
       return response
     } catch (error) {
