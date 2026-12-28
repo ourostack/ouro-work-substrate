@@ -18,11 +18,12 @@ const IDEAS: { said: string; board?: string | null; kind?: string; photo?: boole
   { said: "let me pick the sound it makes when my friend goes" },
   { said: "make it possible to pick a sound for each friend" },
   { said: "my neighbour Pat at 12 Elm Road is a creep", board: "my neighbour is a creep", reported: true },
+  { said: "hi this is Jamie Fennick, let me send one from my watch please", board: "let me send one from my watch", reported: true },
 ]
 
 export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
   const waiting = IDEAS.map(({ said, board = said, kind = "idea", photo = false, reported = false }, index): Waiting => ({
-    id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, job: null,
+    id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, says: null, job: null,
   }))
   const beside: { id: string; words: string; state: string }[] = []
   let next: Waiting | null = null

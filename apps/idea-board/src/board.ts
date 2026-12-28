@@ -164,6 +164,8 @@ export interface Waiting {
   form: Read[] | null
   words: string | null
   line: string | null
+  /** What its drawing shows, in words. */
+  says: string | null
   job: Job | null
 }
 
@@ -740,7 +742,7 @@ export class Board {
     return {
       id: row.id, round: row.round, for: what, since, people: this.count(row.id, "") ?? 0,
       photo: [...this.sql.exec("SELECT idea FROM photos WHERE idea = ?", row.id)].length > 0,
-      form: this.form(row.id), words: row.board_words, line: row.line, job: this.job(row.id),
+      form: this.form(row.id), words: row.board_words, line: row.line, says: row.says, job: this.job(row.id),
     }
   }
 
