@@ -387,7 +387,7 @@ export class Board {
       id: row.id,
       round: row.round,
       words: row.words!,
-      others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line)! })).filter(({ words }) => (room -= words.length) >= 0),
+      others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line ?? other.says)! })).filter(({ words }) => (room -= words.length) >= 0),
     }
   }
 
@@ -531,7 +531,7 @@ export class Board {
   /** What other people sent that the board doesn't show, among the ideas an agent is told about, to check that no answer quotes it. */
   unshown(id: string): string[] {
     return this.rows(
-      "id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') AND (state NOT IN ('idea', 'building', 'in') OR bug = 1 OR board_words IS NULL) ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE,
+      "id <> ? AND words IS NOT NULL AND joined_to IS NULL AND state NOT IN ('sent', 'kept') AND (state NOT IN ('idea', 'building', 'in') OR bug = 1 OR board_words IS NULL) ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE,
     ).map((row) => row.words!)
   }
 

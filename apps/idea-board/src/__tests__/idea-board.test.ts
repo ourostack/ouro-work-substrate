@@ -607,6 +607,20 @@ describe("reading an idea", () => {
     expect((await page("bob")).others).toMatchObject([{ id: first!.id }])
   })
 
+  it("still reads and answers new ideas after one others want was taken back", async () => {
+    const { board, send, read, asked, say, ok, want } = service()
+    await send("ann", "brick", "a brick")
+    await read()
+    board.answer(BRICK, 1, { ...YES, line: null })
+    board.draw(BRICK, 1, drawingOf("brick"))
+    await want("bob", "brick")
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await send("cat", "snake", "a snake")
+    await read()
+    expect(asked.at(-1)!.already).toEqual([{ n: 1, words: "A brick on the wheel" }])
+    expect(await say(ideaId("snake"), { say: "no", reason: "Not this one." })).toBe(true)
+  })
+
   it("keeps nothing of an idea that's taken back while it's being read", async () => {
     const { board, send, read, answer, ok, want, sql } = service()
     await send("ann", "brick", "a brick")
