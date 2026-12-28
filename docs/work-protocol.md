@@ -11,7 +11,17 @@ and is implemented twice (TypeScript and Rust) against the same files.
 | `packages/work-protocol/fixtures/behavior.v1.json` | Cross-language behavior vectors: RSA-OAEP sealed payloads, auth-failure quarantine ordering, address normalization, threading headers. |
 | `crates/ouro-work-protocol` | Rust serde types and behavioral helpers. |
 
-All four data files ship in the npm package (`schemas/`, `fixtures/`) and are importable by path, for example
+`@ouro.bot/work-protocol` is not yet available on npm. To use it in another Node project, clone this repository and run
+these commands at its root:
+
+```sh
+npm ci
+npm run build --workspace @ouro.bot/work-protocol
+npm pack --workspace @ouro.bot/work-protocol
+```
+
+In the other project, run `npm install /path/to/the/tarball.tgz`, using the tarball name printed by `npm pack`.
+All four data files are included in that package (`schemas/`, `fixtures/`) and are importable by path, for example
 `@ouro.bot/work-protocol/schemas/work-protocol.v1.schema.json`.
 
 Additive changes keep v1. A breaking change ships as `work-protocol.v2.schema.json` beside it.
