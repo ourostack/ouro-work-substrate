@@ -232,9 +232,11 @@ public struct EnsureMailboxInput: Codable, Sendable, Hashable {
 
 public struct EnsureMailboxOutput: Codable, Sendable, Hashable {
     public var mailboxAddress: String
+    public var sourceAlias: String?
     public var generatedPrivateKeys: String
-    public init(mailboxAddress: String, generatedPrivateKeys: String) {
+    public init(mailboxAddress: String, sourceAlias: String? = nil, generatedPrivateKeys: String) {
         self.mailboxAddress = mailboxAddress
+        self.sourceAlias = sourceAlias
         self.generatedPrivateKeys = generatedPrivateKeys
     }
 }
@@ -374,9 +376,17 @@ public struct RotateMailboxKeysInput: Codable, Sendable, Hashable {
 
 public struct RotateMailboxKeysOutput: Codable, Sendable, Hashable {
     public var mailboxAddress: String
+    public var sourceAlias: String?
+    public var rotatedMailbox: Bool
+    public var rotatedSourceGrant: Bool
+    public var keyRetention: String
     public var generatedPrivateKeys: String
-    public init(mailboxAddress: String, generatedPrivateKeys: String) {
+    public init(mailboxAddress: String, sourceAlias: String? = nil, rotatedMailbox: Bool, rotatedSourceGrant: Bool, keyRetention: String, generatedPrivateKeys: String) {
         self.mailboxAddress = mailboxAddress
+        self.sourceAlias = sourceAlias
+        self.rotatedMailbox = rotatedMailbox
+        self.rotatedSourceGrant = rotatedSourceGrant
+        self.keyRetention = keyRetention
         self.generatedPrivateKeys = generatedPrivateKeys
     }
 }

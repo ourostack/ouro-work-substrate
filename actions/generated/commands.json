@@ -35,11 +35,11 @@
           "description": "A short tag that tells this source's mail apart."
         }
       },
-      "output": "{ mailboxAddress, generatedPrivateKeys }"
+      "output": "{ mailboxAddress, sourceAlias, generatedPrivateKeys }"
     },
     {
       "name": "mailbox rotate-keys",
-      "summary": "Replace the mailbox's or source grant's keys; the old keys stop working for new mail.",
+      "summary": "Replace the mailbox's or source grant's keys; old keys stop working for new mail. Keep old private keys in the vault for mail already received.",
       "effect": "private",
       "args": [
         {
@@ -74,7 +74,7 @@
           "description": "Why the keys change, in a short line."
         }
       },
-      "output": "{ mailboxAddress, generatedPrivateKeys }"
+      "output": "{ mailboxAddress, sourceAlias, rotatedMailbox, rotatedSourceGrant, keyRetention, generatedPrivateKeys }"
     }
   ],
   "personOnly": {}

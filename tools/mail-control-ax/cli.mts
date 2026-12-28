@@ -29,13 +29,19 @@ interface Connection {
 function connectionOf(input: Record<string, unknown>): Connection {
   const url = typeof input["url"] === "string" ? input["url"] : process.env["MAIL_CONTROL_URL"];
   if (!url) {
-    throw new AxError({ code: "no-url", exit: exits.code("usage"), thing: "mail-control", problem: "no service address is set", fix: "mail-control mailbox ensure <agentId> --url https://<mail-control> --token-file <file>" });
+    throw new AxError({ code: "no-url", exit: exits.code("usage"), thing: "mail-control", problem: "no service address is set", fix: "rerun with --url https://<mail-control> or set MAIL_CONTROL_URL" });
   }
   const tokenFile = input["token-file"];
   if (typeof tokenFile !== "string") {
     throw new AxError({ code: "no-token", exit: exits.code("usage"), thing: "mail-control", problem: "no token file was given", fix: "mail-control mailbox ensure <agentId> --token-file <file>" });
   }
-  return { url: url.replace(/\/+$/, ""), token: readFileSync(tokenFile, "utf-8").trim() };
+  let token: string;
+  try {
+    token = readFileSync(tokenFile, "utf-8").trim();
+  } catch {
+    throw new AxError({ code: "token-file-unreadable", exit: exits.code("usage"), thing: "mail-control", problem: "the token file could not be read", fix: "pass --token-file with a readable file holding the service's admin token" });
+  }
+  return { url: url.replace(/\/+$/, ""), token };
 }
 
 /** Sends one call to the service and returns its JSON body, or throws what went wrong as the tool's own error. */
@@ -81,9 +87,10 @@ async function get(url: string, path: string): Promise<Record<string, unknown>> 
 }
 
 /** The keys come back as one JSON string (the output field's shape); the service returns each one only here. */
-function ensuredResult(payload: Record<string, unknown>): { mailboxAddress: string; generatedPrivateKeys: string } {
+function ensuredResult(payload: Record<string, unknown>): { mailboxAddress: string; sourceAlias?: string; generatedPrivateKeys: string } {
   return {
     mailboxAddress: String(payload["mailboxAddress"]),
+    ...(typeof payload["sourceAlias"] === "string" ? { sourceAlias: payload["sourceAlias"] } : {}),
     generatedPrivateKeys: JSON.stringify(payload["generatedPrivateKeys"] ?? {}),
   };
 }
@@ -100,6 +107,9 @@ const runners: Record<string, (input: Record<string, unknown>) => Promise<unknow
     return { domain: String(payload["domain"]), mailboxes: Number(payload["mailboxes"]), sourceGrants: Number(payload["sourceGrants"]) };
   },
   "mailbox ensure": async (input) => {
+    if (!input["ownerEmail"] && (input["source"] || input["sourceTag"])) {
+      throw new AxError({ code: "no-owner-email", exit: exits.code("usage"), thing: "mailbox ensure", problem: "a source needs an owner email", fix: "rerun with --owner-email <email>" });
+    }
     const payload = await post(connectionOf(input), "/v1/mailboxes/ensure", {
       agentId: input["agentId"],
       ownerEmail: input["ownerEmail"],
@@ -109,6 +119,12 @@ const runners: Record<string, (input: Record<string, unknown>) => Promise<unknow
     return ensuredResult(payload);
   },
   "mailbox rotate-keys": async (input) => {
+    if (!input["rotateMailbox"] && !input["rotateSourceGrant"]) {
+      throw new AxError({ code: "no-rotation-target", exit: exits.code("usage"), thing: "mailbox rotate-keys", problem: "no key rotation target was chosen", fix: "rerun with --rotate-mailbox or --rotate-source-grant (and --owner-email for a source grant)" });
+    }
+    if (!input["ownerEmail"] && (input["source"] || input["sourceTag"] || input["rotateSourceGrant"])) {
+      throw new AxError({ code: "no-owner-email", exit: exits.code("usage"), thing: "mailbox rotate-keys", problem: "a source needs an owner email", fix: "rerun with --owner-email <email>" });
+    }
     const payload = await post(connectionOf(input), "/v1/mailboxes/rotate-keys", {
       agentId: input["agentId"],
       ownerEmail: input["ownerEmail"],
@@ -118,7 +134,12 @@ const runners: Record<string, (input: Record<string, unknown>) => Promise<unknow
       rotateSourceGrant: input["rotateSourceGrant"],
       reason: input["reason"],
     });
-    return ensuredResult(payload);
+    return {
+      ...ensuredResult(payload),
+      rotatedMailbox: payload["rotatedMailbox"] === true,
+      rotatedSourceGrant: payload["rotatedSourceGrant"] === true,
+      keyRetention: "Old keys stop working for new mail. Keep previous private keys in the vault for mail already received.",
+    };
   },
 };
 
@@ -144,7 +165,10 @@ const commands = generated.commands.map((def) => {
             "mail-control mailbox rotate-keys <agentId> --rotate-mailbox --token-file <file> --url <address> --json",
             "mail-control mailbox rotate-keys <agentId> --owner-email <email> --rotate-source-grant --token-file <file> --url <address> --json",
           ]
-        : ["mail-control mailbox ensure <agentId> --token-file <file> --url <address> --json"],
+        : [
+            "mail-control mailbox ensure <agentId> --token-file <file> --url <address> --json",
+            "mail-control mailbox ensure <agentId> --owner-email <email> --token-file <file> --url <address> --json",
+          ],
     run: (input, context) => {
       if (def.name !== "health" && !context.json) {
         throw new AxError({
@@ -163,7 +187,10 @@ const commands = generated.commands.map((def) => {
 
 export const mailControlCli = defineCli({
   name: "mail-control",
-  about: ["mail-control: the agent's door to its Ouro Work mailbox, built from the Ouro AX action declarations."],
+  about: [
+    "mail-control sets up mailboxes and rotates keys; it does not read or send mail.",
+    "For reading mail, sender decisions and sending, see https://github.com/ourostack/ouro-work-substrate/blob/main/docs/operations.md.",
+  ],
   exits,
   // Edit, delete and remove are not what this door does; each answer names the command that is.
   ambiguous: Object.fromEntries(

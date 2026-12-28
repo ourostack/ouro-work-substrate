@@ -56,7 +56,7 @@ function tokenFile(dir: string): string {
 
 test("mailbox ensure posts the agent's id and owner to the service with the token from its file, and prints the new keys under --json", async () => {
   const keys = { "mail-key-1": "made-up-private-key", "source-key-1": "made-up-source-private-key" };
-  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, sourceAlias: "test.example.owner.inbox-agent@ouro.example.test", generatedPrivateKeys: keys } }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { out, err, stdio } = io();
@@ -67,6 +67,7 @@ test("mailbox ensure posts the agent's id and owner to the service with the toke
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test" });
     const result = JSON.parse(out.join("")) as { mailboxAddress: string; generatedPrivateKeys: string };
     assert.equal(result.mailboxAddress, "inbox-agent@ouro.example.test");
+    assert.equal((result as { sourceAlias?: string }).sourceAlias, "test.example.owner.inbox-agent@ouro.example.test");
     assert.deepEqual(JSON.parse(result.generatedPrivateKeys), keys);
   } finally {
     await service.close();
@@ -99,7 +100,7 @@ test("mailbox command help explains the one-time private key handoff", async () 
   for (const command of ["ensure", "rotate-keys"]) {
     const { out, stdio } = io();
     assert.equal(await runCli(mailControlCli, ["mailbox", command, "--help"], stdio), 0);
-    assert.match(out.join(""), /requires --json/i);
+    assert.match(out.join(""), /requires\s+--json/i);
     assert.match(out.join(""), /keep.*private/i);
     assert.match(out.join(""), /vault/i);
     if (command === "rotate-keys") {
@@ -125,6 +126,7 @@ test("repeated ensure returns no keys under --json without claiming they are in 
     const repeat = io();
     assert.equal(await runCli(mailControlCli, args, repeat.stdio), 0);
     assert.deepEqual(JSON.parse(JSON.parse(repeat.out.join("")).generatedPrivateKeys), {});
+    assert.equal(JSON.parse(repeat.out.join("")).sourceAlias, undefined);
     assert.doesNotMatch(repeat.out.join("") + repeat.err.join(""), /vault already holds/i);
   } finally {
     await service.close();
@@ -133,7 +135,7 @@ test("repeated ensure returns no keys under --json without claiming they are in 
 });
 
 test("mailbox rotate-keys sends only the flags it was given, as the service names them", async () => {
-  const service = await serve(() => ({ status: 200, body: ensuredBody }));
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, rotatedMailbox: true, rotatedSourceGrant: false } }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { out, stdio } = io();
@@ -142,6 +144,10 @@ test("mailbox rotate-keys sends only the flags it was given, as the service name
     assert.equal(service.calls[0]?.path, "/v1/mailboxes/rotate-keys");
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", rotateMailbox: true, reason: "lost laptop" });
     assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+    const result = JSON.parse(out.join(""));
+    assert.equal(result.rotatedMailbox, true);
+    assert.equal(result.rotatedSourceGrant, false);
+    assert.match(result.keyRetention, /keep previous private keys.*vault.*already received/i);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
@@ -150,7 +156,7 @@ test("mailbox rotate-keys sends only the flags it was given, as the service name
 
 test("mailbox rotate-keys hands over a delegated source key under --json", async () => {
   const keys = { "source-key-1": "made-up-source-private-key" };
-  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys, rotatedMailbox: false, rotatedSourceGrant: true } }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { out, stdio } = io();
@@ -158,6 +164,7 @@ test("mailbox rotate-keys hands over a delegated source key under --json", async
     assert.equal(code, 0);
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test", rotateSourceGrant: true });
     assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), keys);
+    assert.equal(JSON.parse(out.join("")).rotatedSourceGrant, true);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
@@ -189,7 +196,31 @@ test("a service that does not answer exits 3, and no token file is a usage error
     const missing = io();
     assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--url", "http://127.0.0.1:9", "--json"], missing.stdio), 2);
     assert.match(missing.err.join(""), /--token-file/);
+
+    const unreadable = io();
+    assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--token-file", join(dir, "missing"), "--url", "http://127.0.0.1:9", "--json"], unreadable.stdio), 2);
+    assert.match(unreadable.err.join(""), /fix:.*--token-file.*readable/i);
+
+    const noTarget = io();
+    assert.equal(await runCli(mailControlCli, ["mailbox", "rotate-keys", "inbox-agent", "--json"], noTarget.stdio), 2);
+    assert.match(noTarget.err.join(""), /--rotate-mailbox.*--rotate-source-grant/);
+
+    for (const args of [
+      ["mailbox", "ensure", "inbox-agent", "--source", "gmail", "--json"],
+      ["mailbox", "rotate-keys", "inbox-agent", "--rotate-source-grant", "--json"],
+    ]) {
+      const noOwner = io();
+      assert.equal(await runCli(mailControlCli, args, noOwner.stdio), 2);
+      assert.match(noOwner.err.join(""), /fix:.*--owner-email/i);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("overview points to the existing mail APIs", async () => {
+  const { out, stdio } = io();
+  assert.equal(await runCli(mailControlCli, ["--help"], stdio), 0);
+  assert.match(out.join(""), /does not read or send mail/);
+  assert.match(out.join(""), /docs\/operations\.md/);
 });
