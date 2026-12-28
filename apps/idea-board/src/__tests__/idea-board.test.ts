@@ -1122,7 +1122,7 @@ describe("the workflow that answers ideas", () => {
     const asked: [string, Record<string, unknown>][] = []
     let reply: () => unknown = () => new Response("data: [DONE]\n\n").body
     env.AI = { run: async (...given) => { asked.push(given); return reply() } }
-    const model = "@cf/openai/gpt-oss-120b"
+    const model = "@cf/qwen/qwen3.8-27b"
     const ask = (body: Record<string, unknown> = {}) => us("POST", "/../model/chat/completions", { model, messages: ["a brick"], ...body }, jobToken(now()))
 
     const streamed = await ask({ stream: true })
