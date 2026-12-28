@@ -88,14 +88,6 @@ function ensuredResult(payload: Record<string, unknown>): { mailboxAddress: stri
   };
 }
 
-type Result = ReturnType<typeof ensuredResult>;
-
-function textOf(result: Result): string {
-  const count = Object.keys(JSON.parse(result.generatedPrivateKeys) as Record<string, unknown>).length;
-  if (count === 0) return `Mailbox ${result.mailboxAddress} is ready. No new private keys: the vault already holds them.`;
-  return `Mailbox ${result.mailboxAddress} is ready. ${count} new private key${count === 1 ? "" : "s"}: store them in the agent's vault now; --json prints them.`;
-}
-
 function healthText(result: { domain: string; mailboxes: number; sourceGrants: number }): string {
   return `mail-control answers for ${result.domain}: ${result.mailboxes} mailboxes, ${result.sourceGrants} source grants.`;
 }
@@ -143,10 +135,29 @@ const commands = generated.commands.map((def) => {
   const flags = def.name === "health" ? { url: CONNECTION_FLAGS.url } : { ...def.flags, ...CONNECTION_FLAGS };
   return defineCommand<unknown>({
     ...def,
+    summary: def.name === "health" ? def.summary : `${def.summary} Requires --json; keep output private and store new keys in the owning vault.`,
     flags,
-    examples: [def.name === "health" ? "mail-control health --url <address> --json" : `mail-control ${def.name} <agentId> --token-file <file> --url <address> --json`],
-    run: (input) => run(fromCli(twin as never, input)),
-    text: (result) => (def.name === "health" ? healthText(result as Parameters<typeof healthText>[0]) : textOf(result as Result)),
+    examples: def.name === "health"
+      ? ["mail-control health --url <address> --json"]
+      : def.name === "mailbox rotate-keys"
+        ? [
+            "mail-control mailbox rotate-keys <agentId> --rotate-mailbox --token-file <file> --url <address> --json",
+            "mail-control mailbox rotate-keys <agentId> --owner-email <email> --rotate-source-grant --token-file <file> --url <address> --json",
+          ]
+        : ["mail-control mailbox ensure <agentId> --token-file <file> --url <address> --json"],
+    run: (input, context) => {
+      if (def.name !== "health" && !context.json) {
+        throw new AxError({
+          code: "keys-require-json",
+          exit: exits.code("usage"),
+          thing: def.name,
+          problem: "nothing was done; private keys require --json and earlier keys are not shown again",
+          fix: "rerun with --json, keep the output private and store new keys in the owning vault; if a key is lost, see mail-control mailbox rotate-keys --help. Rotation cannot recover mail encrypted to a lost key",
+        });
+      }
+      return run(fromCli(twin as never, input));
+    },
+    ...(def.name === "health" ? { text: (result: unknown) => healthText(result as Parameters<typeof healthText>[0]) } : {}),
   });
 });
 
