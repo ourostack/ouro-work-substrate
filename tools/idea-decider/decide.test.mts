@@ -52,6 +52,14 @@ test("answers everything waiting, for the round it was given, with the picture t
   assert.doesNotMatch(log.join("\n"), /walrus|get in the way/)
 })
 
+test("a report is judged on what the board shows, without what was cut from it", async () => {
+  const form = [{ kind: "idea", said: "I'm Jamie, a purple walrus", board: "a purple walrus", same: null }]
+  const { deps, asked } = setup([idea("one", { for: "report", words: "a purple walrus", form })], ['{"say": "stays"}'])
+  assert.equal(await decideAll(deps), 0)
+  assert.match(asked[0]!.prompt, /a purple walrus/)
+  assert.doesNotMatch(asked[0]!.prompt, /Jamie/)
+})
+
 test("tells the agent why the board refused, and leaves the idea after three tries", async () => {
   const refusal = { status: 400, code: "quotes_them", error: "say it in your own words" }
   const { deps, answers, asked, log } = setup([idea("one"), idea("two")], ["no idea", NO, NO, NO], [refusal, refusal])

@@ -18,6 +18,7 @@ const IDEAS: { said: string; board?: string | null; kind?: string; photo?: boole
   { said: "let me pick the sound it makes when my friend goes" },
   { said: "make it possible to pick a sound for each friend" },
   { said: "my neighbour Pat at 12 Elm Road is a creep", board: "my neighbour is a creep", reported: true },
+  { said: "hi this is Jamie Fennick, let me send one from my watch please", board: "let me send one from my watch", reported: true },
 ]
 
 export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
