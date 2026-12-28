@@ -1071,10 +1071,31 @@ describe("the workflow that answers ideas", () => {
 
   it("starts a few runs for a crowd, however many are waiting", async () => {
     const hub = github()
-    const { send, read } = service({ appKey: pem, github: hub.fetcher })
+    const { send, read, pass, alarms, now } = service({ appKey: pem, github: hub.fetcher })
     for (let i = 0; i < 20; i++) await send(`p${i}`, `idea${i}`, `idea ${i}`)
     await read()
     expect(hub.runs()).toBe(3)
+    // Those take what comes in just after them.
+    await send("late", "late", "one more idea")
+    await read()
+    expect(hub.runs()).toBe(3)
+    expect(alarms.at(-1)).toBe(now() + 2 * MINUTE)
+    pass(2 * MINUTE)
+    await read()
+    expect(hub.runs()).toBe(4)
+  })
+
+  it("has a second report on the same idea looked at as soon as the first", async () => {
+    const { send, read, next, say, ok } = service()
+    await send("ann", "brick")
+    await read()
+    await say(BRICK, { ...yes, ask: false })
+    for (const who of ["bob", "cat", "dan"]) {
+      await ok("POST", `/ideas/${BRICK}/report`, who, {})
+      await read()
+      expect((await next()).next).toMatchObject({ id: BRICK, for: "report" })
+      expect(await say(BRICK, { for: "report", say: "stays" })).toBe(true)
+    }
   })
 
   it("lets that workflow in, but never to speak for the owner", async () => {

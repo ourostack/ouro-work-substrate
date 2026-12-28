@@ -24,6 +24,8 @@ const READS = 20
 /** How long a run of the workflow has to pick up the idea it was started for before another is started, and how soon GitHub is asked again when it refuses. */
 const PICK_UP_MS = 10 * 60 * 1000
 const REFUSED_MS = 60 * 1000
+/** A run that has just started takes what comes in meanwhile, so no more start for this long. */
+const SPREAD_MS = 2 * 60 * 1000
 /** How many waiting ideas are worth another run, and the most that start at once. */
 const IDEAS_A_RUN = 5
 const MAX_RUNS = 3
@@ -198,17 +200,18 @@ export class BoardHandler {
   private async callAgents(): Promise<void> {
     const due = this.board.toCall().filter(({ at }) => at <= this.now())
     if (due.length === 0) return
-    let until = this.now() + PICK_UP_MS
+    const runs = Math.min(MAX_RUNS, Math.ceil(due.length / IDEAS_A_RUN))
+    let started = 0
     try {
       if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
-      const runs = Math.min(MAX_RUNS, Math.ceil(due.length / IDEAS_A_RUN))
-      for (let run = 0; run < runs; run++) await startDeciding(this.appKey, this.now(), this.fetcher)
-      logEvent({ component: "idea-board", event: "called", message: "started the workflow that answers ideas", meta: { waiting: due.length, runs } })
+      for (; started < runs; started++) await startDeciding(this.appKey, this.now(), this.fetcher)
     } catch (error) {
-      until = this.now() + REFUSED_MS
       logEvent({ level: "error", component: "idea-board", event: "not_called", message: "the workflow that answers ideas couldn't be started", meta: { reason: String(error) } })
     }
-    for (const one of due) this.board.called(one, until)
+    this.board.hold(this.now() + (started > 0 ? SPREAD_MS : REFUSED_MS))
+    if (started === 0) return
+    for (const one of due) this.board.called(one, this.now() + PICK_UP_MS)
+    logEvent({ component: "idea-board", event: "called", message: "started the workflow that answers ideas", meta: { waiting: due.length, runs: started } })
   }
 
   private async wake(): Promise<void> {

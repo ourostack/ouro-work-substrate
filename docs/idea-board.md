@@ -98,7 +98,7 @@ The form is a suggestion. It came from a stranger's words, so it never answers a
 
 An agent answers each idea, usually within minutes of it being read. Nothing has to be on for that, and nobody has to start it:
 
-1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, when an idea or report is waiting that nobody has: one run for every five, three at most. It passes nothing, because the workflow's page is public. If nobody picks an idea up in 10 minutes, it starts another run. If whoever did hasn't answered in 20, another agent gets it, then after 40 minutes, and twice as long each time up to about a day.
+1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, when an idea or report is waiting that nobody has: one run for every five, three at most, and then no more for two minutes, because a new run takes whatever comes in meanwhile. It passes nothing, because the workflow's page is public. If nobody picks an idea up in 10 minutes, it starts another run. If whoever did hasn't answered in 20, another agent gets it, then after 40 minutes, and twice as long each time up to about a day.
 2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it asks Copilot, in a folder holding that app's code.
 3. The board checks the answer. The agent gets three tries to put a refused one right.
 

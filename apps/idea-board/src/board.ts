@@ -178,6 +178,8 @@ export function isCutOf(cut: string, words: string): boolean {
   return next === kept.length
 }
 
+/** In `called`, stands for every idea. */
+const EVERY = "*"
 const whatFor = (one: Waiting) => `${one.id} ${one.for} ${one.round}`
 
 export class Board {
@@ -446,6 +448,8 @@ export class Board {
       this.release(id)
     }
     this.sql.exec("INSERT OR REPLACE INTO looked (idea, at) VALUES (?, ?)", id, this.now())
+    // Something came of it, so the next report on it isn't held.
+    for (const table of ["handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     return true
   }
 
@@ -474,14 +478,20 @@ export class Board {
   /** What needs an agent, and when each may next have a run started for it: not while an agent has it, or a run is on its way. */
   toCall(): (Waiting & { at: number })[] {
     const [handed, called] = [this.held("handed"), this.held("called")]
-    return this.waitingList().filter((one) => one.for !== "owner").map((one) => ({ ...one, at: Math.max(one.since, handed.get(whatFor(one)) ?? 0, called.get(whatFor(one)) ?? 0) }))
+    const all = called.get(`${EVERY} ${EVERY}`) ?? 0
+    return this.waitingList().filter((one) => one.for !== "owner").map((one) => ({ ...one, at: Math.max(one.since, all, handed.get(whatFor(one)) ?? 0, called.get(whatFor(one)) ?? 0) }))
   }
 
   private held(table: "handed" | "called"): Map<string, number> {
     return new Map(([...this.sql.exec(`SELECT idea, what, until FROM ${table}`)] as { idea: string; what: string; until: number }[]).map(({ idea, what, until }) => [`${idea} ${what}`, until]))
   }
 
-  /** A run was started for this one, or refused. Nothing more is started for it before `until`. */
+  /** Nothing is started for anything before `until`. */
+  hold(until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO called (idea, what, until) VALUES (?, ?, ?)", EVERY, EVERY, until)
+  }
+
+  /** A run was started for this one. Nothing more is started for it before `until`. */
   called(one: Waiting, until: number): void {
     this.sql.exec("INSERT OR REPLACE INTO called (idea, what, until) VALUES (?, ?, ?)", one.id, `${one.for} ${one.round}`, until)
   }
