@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
+import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
 import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
 /** Cloudflare's SqlStorage shape over an in-memory SQLite database. */
@@ -66,7 +66,7 @@ function service() {
     return [...yours, ...others].filter((item) => item.unseen)
   }
   const see = async (who: string, name: string, state: string) => ok("POST", "/seen", who, { ideas: [{ id: ideaId(name), state }] })
-  const answer = (name: string, given: Answer = YES, round = 1) => handler.board.answer(ideaId(name), round, given)
+  const answer = (name: string, given: Answer = YES, round = 1, from?: "deciding") => handler.board.answer(ideaId(name), round, given, from)
   const read = (...said: unknown[]) => {
     replies.push(...said)
     return handler.alarm()
@@ -147,7 +147,7 @@ describe("sending an idea", () => {
     await send("ann", "one", "give us money")
     answer("one", { say: "deciding", job: JOB })
     expect(await unseen("ann")).toMatchObject([{ state: "deciding", canChange: true }])
-    answer("one", { say: "no", reason: "It would change what this is." })
+    answer("one", { say: "no", reason: "It would change what this is." }, 1, "deciding")
     expect(await unseen("ann")).toMatchObject([{ state: "no", answer: "It would change what this is." }])
     await send("ann", "two", "something nasty")
     answer("two", { say: "kept", reason: "It's unkind." })
@@ -214,7 +214,7 @@ describe("wanting one", () => {
     await send("ann", "brick")
     answer("brick", { say: "deciding", job: JOB })
     await unseen("ann")
-    answer("brick")
+    answer("brick", YES, 1, "deciding")
     await unseen("ann")
     await see("ann", "brick", "deciding")
     expect(await unseen("ann")).toMatchObject([{ state: "yes" }])
@@ -790,6 +790,7 @@ describe("what our agents do", () => {
       [{ say: "no", reason: " " }, "bad_reason"],
       [{ say: "kept", reason: "It's unkind.", stop: 1 }, "bad_stop"],
       [{ say: "same" }, "bad_as"],
+      [{ say: "no", reason: "No.", for: "anybody" }, "bad_for"],
       [{ say: "stays", for: "report", round: "1" }, "bad_round"],
       [{ say: "no", for: "report" }, "bad_say"],
     ]
@@ -816,7 +817,68 @@ describe("what our agents do", () => {
     await send("bob", "snake", "a snake")
     await read()
     expect((await next()).beside).toEqual([{ id: BRICK, words: JOB.title, state: "deciding" }])
-    expect(await say(BRICK, { ...yes, ask: false })).toBe(true)
+    // A late answer from somebody who isn't the owner changes nothing.
+    expect(await say(BRICK, { ...yes, ask: false })).toBe(false)
+    expect(await say(BRICK, { say: "deciding", job: JOB, for: "owner" })).toBe("bad_say")
+    expect(await say(BRICK, { ...yes, ask: false, for: "owner" })).toBe(true)
+    expect(await say(ideaId("snake"), { say: "no", reason: "No snakes.", for: "owner" })).toBe(false)
+  })
+
+  it("hands an idea on whole when the one it joined is taken back", async () => {
+    const { send, read, say, ok, page, us } = service()
+    await send("ann", "brick")
+    await send("bob", "same", "a brick please")
+    await read()
+    await say(BRICK, { ...yes, line: null, words: "a brick", ask: false })
+    await say(ideaId("same"), { say: "deciding", job: { title: "Ask about bricks", body: "Decide." } })
+    expect(await say(ideaId("same"), { say: "same", as: BRICK, for: "owner" })).toBe(true)
+    await ok("DELETE", "/ideas", "ann")
+    expect((await page("cat")).others).toEqual([])
+    expect((await page("bob")).yours).toMatchObject([{ state: "yes" }])
+    await send("cat", "other", "a door")
+    await read()
+    await us("POST", "/rehearsal/next", {})
+    expect(await say(ideaId("other"), { say: "same", as: BRICK })).toBe("not_there")
+    expect(await say(ideaId("other"), { say: "same", as: ideaId("other") })).toBe("not_there")
+    expect(await say(ideaId("other"), { say: "same", as: ideaId("same") })).toBe(true)
+  })
+
+  it("refuses a job that quotes a short idea, or one in a language without spaces", async () => {
+    const { send, read, say } = service()
+    const quoted = async (name: string, words: string, body: string) => {
+      await send("ann", name, words)
+      await read()
+      return say(ideaId(name), { say: "deciding", job: { title: "Bricks", body } })
+    }
+    expect(await quoted("short", "Ann Smith, Elm Street", "Asked by ann smith elm street.")).toBe("quotes_them")
+    expect(await quoted("cjk", "我叫王小明住在幸福路请加一块砖", "They wrote 王小明住在幸福路.")).toBe("quotes_them")
+    expect(await quoted("two", "dark mode", "Add a dark mode.")).toBe(true)
+  })
+
+  it("shows an agent what was refused before, and lets the sender put the news away", async () => {
+    const { send, read, next, say, ok, unseen, see } = service()
+    await send("ann", "snake", "a snake")
+    await read()
+    await say(ideaId("snake"), { say: "no", reason: "No snakes." })
+    await send("ann", "brick")
+    await read()
+    expect((await next()).beside).toEqual([{ id: ideaId("snake"), words: "a snake", state: "no" }])
+    await say(BRICK, { ...yes, ask: false })
+    await see("ann", "brick", "yes")
+    await see("ann", "snake", "no")
+    await ok("POST", `/ideas/${BRICK}/report`, "bob")
+    await read()
+    await say(BRICK, { for: "report", say: "kept", reason: "It's unkind." })
+    expect(await unseen("ann")).toMatchObject([{ state: "kept" }])
+    await see("ann", "brick", "kept")
+    expect(await unseen("ann")).toEqual([])
+  })
+
+  it("reads an idea that was sent before the board could read", async () => {
+    const { send, sql } = service()
+    await send("ann", "brick")
+    sql.exec("DELETE FROM to_read")
+    expect(new Board(sql).readAt()).not.toBe(null)
   })
 
   it("looks at what's reported, and can take it down and stop whoever sent it", async () => {
