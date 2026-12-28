@@ -869,7 +869,7 @@ describe("what our agents do", () => {
     await send("dan", "nasty", "you are all worthless")
     await read()
     expect(await say(ideaId("nasty"), { say: "kept", reason: "It's unkind.", stop: true })).toBe(true)
-    expect((await call("POST", "/ideas", "dan", { id: ideaId("more"), words: "more" })).status).toBe(403)
+    expect((await call("POST", "/ideas", "dan", { id: ideaId("dans"), words: "more" })).status).toBe(403)
     expect((await call("POST", "/ideas", "ann", { id: ideaId("late"), words: "more" })).status).toBe(200)
   })
 
