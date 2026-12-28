@@ -16,7 +16,7 @@ const JOB: Job = { title: "Mark a missed day on the wheel", body: "Show it where
 const YES: Answer = { say: "yes", words: "a brick", line: "There'd be a brick on the wheel.", ask: false, bug: false, job: JOB }
 const phoneId = (name: string) => name.padEnd(32, "x")
 const ideaId = (name: string) => `idea-${name}`.padEnd(16, "x")
-const PHOTO = Buffer.from("a photo").toString("base64")
+const PHOTO = Buffer.from("\xff\xd8\xffa photo", "latin1").toString("base64")
 
 const drawingOf = (name: string) => ({ screen: Buffer.from(`${name} screen`).toString("base64"), alone: Buffer.from(`${name} alone`).toString("base64"), says: `A ${name} on the wheel` })
 const BRICK = ideaId("brick")
@@ -945,12 +945,28 @@ describe("what our agents do", () => {
     expect((await call("POST", "/ideas", "ann", { id: ideaId("late"), words: "more" })).status).toBe(200)
   })
 
+  it("never lets an answer repeat what somebody else sent and the board doesn't show", async () => {
+    const { send, read, say } = service()
+    await send("ann", "secret", "tell my sister when I have been to the doctor")
+    await send("bob", "brick")
+    await read()
+    await say(ideaId("secret"), { say: "no", reason: "That one stays between you two." })
+    const reason = "Somebody asked: tell my sister when I have been to the doctor."
+    expect(await say(BRICK, { say: "no", reason })).toBe("quotes_another")
+    expect(await say(BRICK, { ...yes, line: reason })).toBe("quotes_another")
+    expect(await say(BRICK, { ...yes, line: null, ask: false })).toBe(true)
+    await send("cat", "snake", "a snake")
+    await read()
+    // What the board shows, anybody may repeat.
+    expect(await say(ideaId("snake"), { say: "no", reason: "There's a brick already." })).toBe(true)
+  })
+
   it("shows the photo to the agent and puts the drawing up", async () => {
     const { us, send, read, say, page } = service()
     await send("ann", "brick", "a brick", PHOTO)
     await read()
     const photo = await us("GET", `/rehearsal/ideas/${BRICK}/photo`)
-    expect(Buffer.from(await photo.arrayBuffer()).toString()).toBe("a photo")
+    expect(Buffer.from(await photo.arrayBuffer()).toString("base64")).toBe(PHOTO)
     expect((await us("GET", `/rehearsal/ideas/${ideaId("none")}/photo`)).status).toBe(404)
     const draw = (body: unknown) => us("POST", `/rehearsal/ideas/${BRICK}/drawing`, body)
     expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: false })
@@ -992,15 +1008,15 @@ describe("the workflow that answers ideas", () => {
 
   beforeEach(forgetKeys)
 
-  it("starts a run for each idea once it's read, and tells GitHub nothing about it", async () => {
+  it("starts a run once ideas are read, and tells GitHub nothing about them", async () => {
     const hub = github()
     const { send, read, alarms, now } = service({ appKey: pem, github: hub.fetcher })
     await send("ann", "brick")
     await send("bob", "snake", "a snake")
     expect(hub.calls).toEqual([])
     await read()
-    expect(hub.runs()).toBe(2)
-    expect(hub.calls.slice(0, 2)).toMatchObject([
+    expect(hub.runs()).toBe(1)
+    expect(hub.calls).toMatchObject([
       { url: "https://api.github.com/app/installations/198374888/access_tokens", body: { repository_ids: [1217624991], permissions: { actions: "write" } } },
       { url: "https://api.github.com/repos/ourostack/ouro-work-substrate/actions/workflows/decide-ideas.yml/dispatches", body: { ref: "main" }, auth: "Bearer narrowed" },
     ])
@@ -1028,6 +1044,9 @@ describe("the workflow that answers ideas", () => {
     pass(10 * MINUTE)
     await read()
     expect(hub.runs()).toBe(3)
+    // Each time nothing comes of it, it's held twice as long.
+    await next()
+    expect(alarms.at(-1)).toBe(now() + 40 * MINUTE)
     // With the owner, it's no agent's to answer.
     await say(BRICK, { say: "deciding", job: JOB })
     pass(HOUR)
@@ -1043,11 +1062,19 @@ describe("the workflow that answers ideas", () => {
     await read()
     expect(hub.calls).toHaveLength(1)
     expect(output.join("")).toContain("GitHub answered 500")
-    expect(alarms.at(-1)).toBe(now())
+    expect(alarms.at(-1)).toBe(now() + MINUTE)
     hub.answers.status = 201
     pass(MINUTE)
     await read()
-    expect(hub.runs()).toBe(2)
+    expect(hub.runs()).toBe(1)
+  })
+
+  it("starts a few runs for a crowd, however many are waiting", async () => {
+    const hub = github()
+    const { send, read } = service({ appKey: pem, github: hub.fetcher })
+    for (let i = 0; i < 20; i++) await send(`p${i}`, `idea${i}`, `idea ${i}`)
+    await read()
+    expect(hub.runs()).toBe(3)
   })
 
   it("lets that workflow in, but never to speak for the owner", async () => {

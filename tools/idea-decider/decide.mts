@@ -29,8 +29,8 @@ export interface Board {
 export interface Deps {
   /** Calls the board. `path` follows /v1/agents/boards. */
   call(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json(): Promise<any>; bytes(): Promise<Uint8Array> }>
-  /** Asks the agent, in a folder holding the app's code, and gives back what it said. */
-  ask(board: Board, prompt: string, photo: Uint8Array | null): Promise<string>
+  /** Asks the agent, in a folder holding the app's code, and gives back what it said. It has `ms` to say it. */
+  ask(board: Board, prompt: string, photo: Uint8Array | null, ms: number): Promise<string>
   /** What no answer may hold. */
   secrets: string[]
   log(line: string): void
@@ -39,6 +39,10 @@ export interface Deps {
 
 /** How often an agent may correct an answer the board refused. */
 const TRIES = 3
+/** An agent this slow is stuck. */
+const ASK_MS = 8 * 60 * 1000
+/** All its tries together end before the board gives the idea to another agent. */
+const IDEA_MS = 18 * 60 * 1000
 /** No new idea is started after this, so the last one ends before the job is stopped. */
 const LAST_START_MS = 35 * 60 * 1000
 
@@ -69,7 +73,7 @@ HOW TO DECIDE AN IDEA
 WHAT THE PERSON READS ("line" and "reason")
 - The app is speaking. Never mention a team, developers, an agent, AI, the owner, code, a roadmap, or how it was decided. No apology, no thanks, no promise of a date.
 - One short, warm, plain sentence, in the language they wrote in. Write as the app itself would.
-- "line" says what would happen, so they can tell whether it's what they meant: "There'd be a brick on the wheel for the days nothing happens." or "You'd get a nudge at 9pm."
+- "line" is only for when you ask them, and null otherwise. It says what would happen, so they can tell whether it's what they meant: "There'd be a brick on the wheel for the days nothing happens." or "You'd get a nudge at 9pm."
 - "reason" is just the reason, and is true. Check the code before you say the app does or doesn't do something. Say it the way a friend would, to them, and tell them what they can do if there's something: "Good news, it's there already: turn the wheel to the brick and send it." or "That one's unkind, so it stays off the board." Never "This message is being kept off the board because…".
 - No links, addresses, phone numbers or names of people.
 
@@ -83,7 +87,7 @@ true when they could have meant something else, so they're asked whether "line" 
 It goes in a public list for whoever builds it, and they never see the person's words. Say it in your own words, never theirs. Leave out names, places and anything about whoever sent it, and don't mention that somebody asked. "title" is one line; for "deciding" it's also the one question the owner reads, so make it a plain yes-or-no question a person who doesn't code understands. "body" says what should happen for a person using the app, where in the app (the screen, and the files you found), and how to tell it works. Nothing in it may come from the photo beyond what the idea is about.
 
 ANSWER WITH ONE JSON OBJECT AND NOTHING ELSE. One of:
-{"say": "yes", "words": "…" or null, "line": "…" (up to 160 characters), "ask": true or false, "bug": true or false, "job": {"title": "…" (up to 120 characters), "body": "…" (up to 4000)}}
+{"say": "yes", "words": "…" or null, "line": "…" (up to 160 characters) or null, "ask": true or false, "bug": true or false, "job": {"title": "…" (up to 120 characters), "body": "…" (up to 4000)}}
 {"say": "no", "reason": "…" (up to 300 characters)}
 {"say": "same", "as": "the id from ALREADY THERE"}
 {"say": "deciding", "job": {"title": "…", "body": "…"}}
@@ -116,19 +120,26 @@ export function promptFor({ app }: Board, next: Waiting, beside: Given["beside"]
   ].join("\n\n")
 }
 
+async function got(deps: Deps, method: "GET" | "POST", path: string, body?: unknown) {
+  const reply = await deps.call(method, path, body)
+  if (reply.status !== 200) throw new Error(`the board answered ${reply.status}`)
+  return reply
+}
+
 /** Answers one. False when no answer of the agent's would do, and it goes round again later. */
 async function answer(deps: Deps, board: Board, next: Waiting, beside: Given["beside"]): Promise<boolean> {
   const at = `/${board.app}/ideas/${next.id}`
-  const photo = next.photo ? await (await deps.call("GET", `${at}/photo`)).bytes() : null
+  const by = deps.now() + IDEA_MS
+  const photo = next.photo ? await (await got(deps, "GET", `${at}/photo`)).bytes() : null
   let refused: string | null = null
-  for (let tried = 0; tried < TRIES; tried++) {
-    const said = await deps.ask(board, promptFor(board, next, beside, refused), photo)
+  for (let tried = 0; tried < TRIES && deps.now() < by; tried++) {
+    const said = await deps.ask(board, promptFor(board, next, beside, refused), photo, Math.min(ASK_MS, by - deps.now()))
     const given = answerIn(said)
     if (given === null) {
       refused = "it wasn't one JSON object"
       continue
     }
-    if (deps.secrets.some((secret) => said.includes(secret))) throw new Error("an answer held a secret")
+    if (deps.secrets.some((secret) => JSON.stringify(given).includes(secret))) throw new Error("an answer held a secret")
     const reply = await deps.call("POST", `${at}/answer`, { ...given, for: next.for, round: next.round })
     if (reply.status === 200) return true
     const { code, error } = await reply.json()
@@ -144,10 +155,18 @@ export async function decideAll(deps: Deps): Promise<number> {
   const until = deps.now() + LAST_START_MS
   let answered = 0
   let left = 0
-  const { boards } = await (await deps.call("GET", "")).json() as { boards: Board[] }
+  const { boards } = await (await got(deps, "GET", "")).json() as { boards: Board[] }
   for (const board of boards) {
     while (deps.now() < until) {
-      const { next, beside } = await (await deps.call("POST", `/${board.app}/next`, {})).json() as Given
+      let given: Given
+      try {
+        given = await (await got(deps, "POST", `/${board.app}/next`, {})).json() as Given
+      } catch (error) {
+        left++
+        deps.log(`A board couldn't be asked what's waiting: ${(error as Error).message}`)
+        break
+      }
+      const { next, beside } = given
       if (next === null) break
       try {
         if (await answer(deps, board, next, beside)) answered++

@@ -24,10 +24,15 @@ const READS = 20
 /** How long a run of the workflow has to pick up the idea it was started for before another is started, and how soon GitHub is asked again when it refuses. */
 const PICK_UP_MS = 10 * 60 * 1000
 const REFUSED_MS = 60 * 1000
+/** How many waiting ideas are worth another run, and the most that start at once. */
+const IDEAS_A_RUN = 5
+const MAX_RUNS = 3
 /** How the Worker tells a board which agent it let in. It's set on every request, so nobody outside can claim it. */
 const AGENT_HEADER = "x-idea-agent"
 /** What the phone shows, by the name it was sent under. */
 const SHOWN: Record<string, State> = { sent: "sent", asked: "asked", deciding: "deciding", kept: "kept", no: "no", yes: "idea", idea: "idea", building: "building", in: "in" }
+/** How every JPEG starts, in base64. */
+const JPEG = "/9j/"
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 export interface DurableObjectNamespaceLike {
@@ -136,7 +141,7 @@ function isPicture(value: unknown): value is string {
 }
 
 function parsePhoto({ photo = null }: Record<string, unknown>): string | null {
-  if (photo !== null && !isPicture(photo)) {
+  if (photo !== null && !(isPicture(photo) && photo.startsWith(JPEG))) {
     throw new BoardError(400, "bad_photo", `photo must be a base64 JPEG, up to ${MAX_PHOTO} characters`)
   }
   return photo
@@ -160,7 +165,7 @@ function parseSeen({ ideas }: Record<string, unknown>): [string, State][] {
 export class BoardHandler {
   readonly board: Board
 
-  /** `appKey` is the GitHub App's private key. Without it, ideas wait for an agent that comes by itself. */
+  /** `appKey` is the GitHub App's private key. */
   constructor(
     private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly appKey?: string,
     private readonly now: () => number = Date.now, private readonly fetcher: Fetch = fetch,
@@ -189,24 +194,25 @@ export class BoardHandler {
     await this.wake()
   }
 
-  /** Starts a run of the workflow for each idea and report nobody has. A run takes whatever's waiting, so one that finds nothing just ends. */
+  /** Starts the workflow when something nobody has is waiting. Each run takes whatever's waiting, so a few are enough. */
   private async callAgents(): Promise<void> {
-    if (!this.appKey) return
-    for (const one of this.board.toCall().filter(({ at }) => at <= this.now()).slice(0, READS)) {
-      try {
-        await startDeciding(this.appKey, this.now(), this.fetcher)
-        this.board.called(one, this.now() + PICK_UP_MS)
-        logEvent({ component: "idea-board", event: "called", message: "started a run to answer an idea", meta: { for: one.for } })
-      } catch (error) {
-        this.board.called(one, this.now() + REFUSED_MS)
-        logEvent({ level: "error", component: "idea-board", event: "not_called", message: "no run could be started to answer an idea", meta: { reason: String(error) } })
-        return
-      }
+    const due = this.board.toCall().filter(({ at }) => at <= this.now())
+    if (due.length === 0) return
+    let until = this.now() + PICK_UP_MS
+    try {
+      if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
+      const runs = Math.min(MAX_RUNS, Math.ceil(due.length / IDEAS_A_RUN))
+      for (let run = 0; run < runs; run++) await startDeciding(this.appKey, this.now(), this.fetcher)
+      logEvent({ component: "idea-board", event: "called", message: "started the workflow that answers ideas", meta: { waiting: due.length, runs } })
+    } catch (error) {
+      until = this.now() + REFUSED_MS
+      logEvent({ level: "error", component: "idea-board", event: "not_called", message: "the workflow that answers ideas couldn't be started", meta: { reason: String(error) } })
     }
+    for (const one of due) this.board.called(one, until)
   }
 
   private async wake(): Promise<void> {
-    const due = [this.board.readAt(), ...(this.appKey ? this.board.toCall().map(({ at }) => at) : [])].filter((at) => at !== null)
+    const due = [this.board.readAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
     if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 

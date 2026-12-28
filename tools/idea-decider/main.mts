@@ -9,8 +9,6 @@ import { decideAll, type Board } from "./decide.mts"
 const BOARDS = "https://ideas.ouro.bot/v1/agents/boards"
 /** GitHub runs this one on its own machines, so no other company reads what somebody typed. Change `READ_BY` in apps/idea-board/src/boards.ts with it. */
 const MODEL = process.env.DECIDER_MODEL ?? "mai-code-2"
-/** An agent this slow is stuck. */
-const ASK_MS = 8 * 60 * 1000
 
 function needed(name: string): string {
   const value = process.env[name]
@@ -56,7 +54,7 @@ async function folder({ app, repo }: Board): Promise<string> {
   return at
 }
 
-async function ask(board: Board, prompt: string, photo: Uint8Array | null): Promise<string> {
+async function ask(board: Board, prompt: string, photo: Uint8Array | null, ms: number): Promise<string> {
   if (!code.has(board.app)) code.set(board.app, folder(board))
   const cwd = await code.get(board.app)!
   const picture = join(cwd, "the-picture-that-came-with-it.jpg")
@@ -68,8 +66,8 @@ async function ask(board: Board, prompt: string, photo: Uint8Array | null): Prom
   const secret = process.env.COPILOT_GITHUB_TOKEN
   try {
     // sudo swaps the PATH for its own, and only its own user can stop what it started.
-    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ASK_MS, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...(secret ? { COPILOT_GITHUB_TOKEN: secret } : {}) } })
-    return await run("sudo", ["--user", agentUser, "--set-home", "--preserve-env=COPILOT_GITHUB_TOKEN", "--", "timeout", `${ASK_MS / 1000}`, "env", `PATH=${process.env.PATH}`, copilot, "--secret-env-vars=COPILOT_GITHUB_TOKEN", ...args], {
+    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ms, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...(secret ? { COPILOT_GITHUB_TOKEN: secret } : {}) } })
+    return await run("sudo", ["--user", agentUser, "--set-home", "--preserve-env=COPILOT_GITHUB_TOKEN", "--", "timeout", `${Math.ceil(ms / 1000)}`, "env", `PATH=${process.env.PATH}`, copilot, "--secret-env-vars=COPILOT_GITHUB_TOKEN", ...args], {
       cwd, input: prompt, env: { PATH: process.env.PATH!, COPILOT_GITHUB_TOKEN: needed("COPILOT_GITHUB_TOKEN") },
     })
   } finally {

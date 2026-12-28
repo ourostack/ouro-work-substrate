@@ -64,9 +64,33 @@ test("tells the agent why the board refused, and leaves the idea after three tri
 })
 
 test("one that goes wrong doesn't stop the rest, and a secret never goes out", async () => {
-  const { deps, answers } = setup([idea("one"), idea("two"), idea("three"), idea("four")], [new Error("the agent ended with 1"), '{"say": "no", "reason": "hush-hush"}', NO, NO], [{ status: 500, code: "failed", error: "x" }])
+  const { deps, answers } = setup([idea("one"), idea("two"), idea("three"), idea("four")], [new Error("the agent ended with 1"), String.raw`{"say": "no", "reason": "\u0068ush-hush"}`, NO, NO], [{ status: 500, code: "failed", error: "x" }])
   assert.equal(await decideAll(deps), 3)
   assert.deepEqual(answers.map(({ path }) => path), ["/rehearsal/ideas/three/answer", "/rehearsal/ideas/four/answer"])
+})
+
+test("leaves a board that can't say what's waiting, and never sends an error as the picture", async () => {
+  const { deps, answers, asked, log } = setup([idea("one", { photo: true })], [NO])
+  const { call } = deps
+  let broken = "/photo"
+  deps.call = async (method, path, body) => path.endsWith(broken) ? { ...await call(method, "", body), status: 503 } : call(method, path, body)
+  assert.equal(await decideAll(deps), 1)
+  assert.deepEqual([asked, answers], [[], []])
+  broken = "/next"
+  assert.equal(await decideAll(deps), 1)
+  assert.match(log.join("\n"), /couldn't be asked what's waiting: the board answered 503/)
+})
+
+test("gives up on an idea before the board gives it to another agent", async () => {
+  const given = setup([idea("one")], [])
+  const times: number[] = []
+  given.deps.ask = async (_board, _prompt, _photo, ms) => {
+    times.push(ms)
+    given.pass(ms + 60 * 1000)
+    return "no idea"
+  }
+  await decideAll(given.deps)
+  assert.deepEqual(times, [8, 8].map((minutes) => minutes * 60 * 1000))
 })
 
 test("starts no new idea when the job is close to its end", async () => {

@@ -98,7 +98,7 @@ The form is a suggestion. It came from a stranger's words, so it never answers a
 
 An agent answers each idea, usually within minutes of it being read. Nothing has to be on for that, and nobody has to start it:
 
-1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, once for each idea or report. It passes nothing, because the workflow's page is public. If nobody picks the idea up in 10 minutes, or whoever did hasn't answered in 20, it starts another run.
+1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, when an idea or report is waiting that nobody has: one run for every five, three at most. It passes nothing, because the workflow's page is public. If nobody picks an idea up in 10 minutes, it starts another run. If whoever did hasn't answered in 20, another agent gets it, then after 40 minutes, and twice as long each time up to about a day.
 2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it asks Copilot, in a folder holding that app's code.
 3. The board checks the answer. The agent gets three tries to put a refused one right.
 
@@ -109,7 +109,7 @@ To answer by hand, or to try a change to the agent's rules before it's merged, u
 | Call | What it does |
 | --- | --- |
 | `GET /v1/agents/boards` | Each board's `app`, its `owner`, and the `repo` its code is in |
-| `POST …/:app/next` | `{next, beside}`: the oldest idea or report nobody has, or `null`, and the ideas it might be the same as. No other agent is given it for 20 minutes. A later answer still counts |
+| `POST …/:app/next` | `{next, beside}`: the oldest idea or report nobody has, or `null`, and the ideas it might be the same as. No other agent is given it for 20 minutes, twice as long each time nothing comes of it. A later answer still counts |
 | `GET …/:app/waiting` | Everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). It gives nothing out |
 | `GET …/:app/ideas/:id/photo` | The JPEG that came with it |
 | `POST …/:app/ideas/:id/answer` | One of the answers below. `{"done": false}` means the words changed, or it was answered or taken back, since it was given out: there's nothing more to do |
@@ -124,7 +124,9 @@ Each answer carries the `round` it was given with:
 - `{"say": "deciding", "job"}` leaves it to the owner. From then on only the owner's answer counts: a `yes`, `no`, `kept` or `same` with `"for": "owner"`. The workflow can't give it (403 `not_the_owner`).
 - For a report (`"for": "report"`), `{"for": "report", "say": "stays"}`, or `kept` as above, which takes it off the board for everybody.
 
-No line, reason or job can hold a link, an address or a phone number.
+No line, reason or job can hold a link, an address or a phone number, or repeat what somebody else sent that the board doesn't show (400 `quotes_another`).
+
+Two secrets start and run this, and neither has another copy. `GITHUB_APP_PRIVATE_KEY`, on the `ouro-idea-board` Worker, is the App's key in PKCS#8 form; without it nothing starts, and the Worker logs `not_called` every minute. To replace it, make a new key on the App's page, turn it into PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`), set it with `wrangler secret put`, then delete the old one there. `COPILOT_GITHUB_TOKEN`, in this repository's `idea-decider` environment, is a fine-grained token with Copilot Requests and nothing else; it ends on 2027-12-27.
 
 ## What isn't here yet
 
