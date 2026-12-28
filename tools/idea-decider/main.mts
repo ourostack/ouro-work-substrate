@@ -30,10 +30,10 @@ async function token(): Promise<string> {
   return (await response.json() as { value: string }).value
 }
 
-/** Runs a command that gets `input`, and gives back what it wrote. What it wrote never reaches the log. */
-function run(command: string, args: string[], options: { cwd?: string; env?: Record<string, string>; input?: string; timeout?: number } = {}): Promise<string> {
+/** Runs a command that gets `input`, and gives back what it wrote. What it wrote never reaches the log, unless `open` says nobody's words can be in it. */
+function run(command: string, args: string[], options: { cwd?: string; env?: Record<string, string>; input?: string; timeout?: number; open?: boolean } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? { PATH: process.env.PATH! }, timeout: options.timeout, stdio: ["pipe", "pipe", "ignore"] })
+    const child = spawn(command, args, { cwd: options.cwd, env: options.env ?? { PATH: process.env.PATH! }, timeout: options.timeout, stdio: ["pipe", "pipe", options.open ? "inherit" : "ignore"] })
     let out = ""
     child.stdout.setEncoding("utf8").on("data", (text: string) => { out += text })
     child.stdin.on("error", () => {})
@@ -56,7 +56,10 @@ async function folder({ app, repo }: Board): Promise<string> {
 
 async function ask(board: Board, prompt: string, photo: Uint8Array | null, ms: number): Promise<string> {
   if (!code.has(board.app)) code.set(board.app, folder(board))
-  const cwd = await code.get(board.app)!
+  return copilotIn(await code.get(board.app)!, prompt, photo, ms)
+}
+
+async function copilotIn(cwd: string, prompt: string, photo: Uint8Array | null, ms: number, open = false): Promise<string> {
   const picture = join(cwd, "the-picture-that-came-with-it.jpg")
   if (photo !== null) await writeFile(picture, photo)
   const args = [
@@ -66,14 +69,18 @@ async function ask(board: Board, prompt: string, photo: Uint8Array | null, ms: n
   const secret = process.env.COPILOT_GITHUB_TOKEN
   try {
     // sudo swaps the PATH for its own, and only its own user can stop what it started.
-    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ms, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...(secret ? { COPILOT_GITHUB_TOKEN: secret } : {}) } })
+    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ms, open, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...(secret ? { COPILOT_GITHUB_TOKEN: secret } : {}) } })
     return await run("sudo", ["--user", agentUser, "--set-home", "--preserve-env=COPILOT_GITHUB_TOKEN", "--", "timeout", `${Math.ceil(ms / 1000)}`, "env", `PATH=${process.env.PATH}`, copilot, "--secret-env-vars=COPILOT_GITHUB_TOKEN", ...args], {
-      cwd, input: prompt, env: { PATH: process.env.PATH!, COPILOT_GITHUB_TOKEN: needed("COPILOT_GITHUB_TOKEN") },
+      cwd, input: prompt, open, env: { PATH: process.env.PATH!, COPILOT_GITHUB_TOKEN: needed("COPILOT_GITHUB_TOKEN") },
     })
   } finally {
     await rm(picture, { force: true })
   }
 }
+
+// An agent that can't answer this can't answer anybody, so no idea is taken. Nobody's words are in it, so the log can say what went wrong.
+await mkdir(work, { recursive: true })
+await copilotIn(work, "Answer with the one word: ready", null, 2 * 60 * 1000, true)
 
 const left = await decideAll({
   ask,
