@@ -10,6 +10,7 @@ on:
       - "apps/vault-control/**"
       - "apps/trip-control/**"
       - "apps/event-relay/**"
+      - "apps/idea-board/**"
       - ".github/workflows/deploy-cloudflare.yml"
 
 concurrency:
@@ -48,6 +49,7 @@ jobs:
           npx --yes wrangler@4.170.0 deploy --config apps/vault-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/trip-control/wrangler.jsonc
           npx --yes wrangler@4.170.0 deploy --config apps/event-relay/wrangler.jsonc
+          npx --yes wrangler@4.170.0 deploy --config apps/idea-board/wrangler.jsonc
       - name: Set the event relay's admin token
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
