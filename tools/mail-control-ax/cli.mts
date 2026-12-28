@@ -92,8 +92,8 @@ type Result = ReturnType<typeof ensuredResult>;
 
 function textOf(result: Result): string {
   const count = Object.keys(JSON.parse(result.generatedPrivateKeys) as Record<string, unknown>).length;
-  if (count === 0) return `Mailbox ${result.mailboxAddress} is ready. No new private keys: the vault already holds them.`;
-  return `Mailbox ${result.mailboxAddress} is ready. ${count} new private key${count === 1 ? "" : "s"}: store them in the agent's vault now; --json prints them.`;
+  if (count === 0) return `Mailbox ${result.mailboxAddress} is ready. No new private keys were returned; earlier keys cannot be shown again. If a key is lost, see mail-control mailbox rotate-keys --help.`;
+  return `Mailbox ${result.mailboxAddress} is ready. ${count} new private key${count === 1 ? "" : "s"} returned.`;
 }
 
 function healthText(result: { domain: string; mailboxes: number; sourceGrants: number }): string {
@@ -145,7 +145,18 @@ const commands = generated.commands.map((def) => {
     ...def,
     flags,
     examples: [def.name === "health" ? "mail-control health --url <address> --json" : `mail-control ${def.name} <agentId> --token-file <file> --url <address> --json`],
-    run: (input) => run(fromCli(twin as never, input)),
+    run: (input, context) => {
+      if (def.name !== "health" && !context.json) {
+        throw new AxError({
+          code: "keys-require-json",
+          exit: exits.code("usage"),
+          thing: def.name,
+          problem: "nothing was done; private keys require --json and earlier keys are not shown again",
+          fix: "rerun with --json, keep the output private and store new keys in the owning vault; if a key is lost, see mail-control mailbox rotate-keys --help",
+        });
+      }
+      return run(fromCli(twin as never, input));
+    },
     text: (result) => (def.name === "health" ? healthText(result as Parameters<typeof healthText>[0]) : textOf(result as Result)),
   });
 });
