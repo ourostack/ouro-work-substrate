@@ -23,7 +23,7 @@ const IDEAS: { said: string; board?: string | null; kind?: string; photo?: boole
 
 export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
   const waiting = IDEAS.map(({ said, board = said, kind = "idea", photo = false, reported = false }, index): Waiting => ({
-    id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, job: null,
+    id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, says: null, job: null,
   }))
   const beside: { id: string; words: string; state: string }[] = []
   let next: Waiting | null = null

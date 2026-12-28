@@ -4,7 +4,7 @@ import { answerIn, decideAll, promptFor, type Board, type Deps, type Waiting } f
 
 const BOARD: Board = { app: "rehearsal", owner: "Ari", repo: "ourostack/poopalz" }
 const idea = (id: string, more: Partial<Waiting> = {}): Waiting => ({
-  id, round: 2, for: "answer", people: 1, photo: false, form: [{ kind: "idea", said: "a purple walrus", board: "a purple walrus", same: null }], words: null, line: null, job: null, ...more,
+  id, round: 2, for: "answer", people: 1, photo: false, form: [{ kind: "idea", said: "a purple walrus", board: "a purple walrus", same: null }], words: null, line: null, says: null, job: null, ...more,
 })
 
 /** A board holding `waiting`, an agent that says `says` in turn, and answers the board refuses with `refusals` in turn. */
@@ -52,12 +52,14 @@ test("answers everything waiting, for the round it was given, with the picture t
   assert.doesNotMatch(log.join("\n"), /walrus|get in the way/)
 })
 
-test("a report is judged on what the board shows, without what was cut from it", async () => {
+test("a report is judged on what the board shows, without what was cut from it or the photo", async () => {
   const form = [{ kind: "idea", said: "I'm Jamie, a purple walrus", board: "a purple walrus", same: null }]
-  const { deps, asked } = setup([idea("one", { for: "report", words: "a purple walrus", form })], ['{"say": "stays"}'])
+  const { deps, asked } = setup([idea("one", { for: "report", photo: true, words: "a purple walrus", says: "A walrus on the wheel", form })], ['{"say": "stays"}'])
   assert.equal(await decideAll(deps), 0)
   assert.match(asked[0]!.prompt, /a purple walrus/)
+  assert.match(asked[0]!.prompt, /A walrus on the wheel/)
   assert.doesNotMatch(asked[0]!.prompt, /Jamie/)
+  assert.equal(asked[0]!.photo, null)
 })
 
 test("tells the agent why the board refused, and leaves the idea after three tries", async () => {
