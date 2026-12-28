@@ -5,7 +5,7 @@
 Three promises hold everywhere:
 
 - **Nobody needs an account, and nobody can see who anybody is.** The app makes a random id for the phone. The service keeps only its SHA-256, and no reply contains either.
-- **People's words and photos live only here.** They never go in a log, an issue or a webhook. Taking an idea back deletes them; Cloudflare can still restore the whole board to any moment of the past 30 days, so an app's privacy page should say deleted words are gone for good after 30 days.
+- **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are sent them to read. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. GitHub may keep its own copy of what the deciding agent was sent, for a time it doesn't publish, so no screen or privacy page can promise that copy is gone.
 - **Every call is safe to run twice**, so an app can retry after a lost connection.
 
 Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`.
@@ -127,5 +127,7 @@ Each answer carries the `round` it was given with:
 No line, reason or job can hold a link, an address or a phone number.
 
 ## What isn't here yet
+
+Only made-up ideas may go through the deciding agent for now. Its Copilot token is on a work account, and whether app users' words may go through that is still to be settled. The model is asked in one place, `ask` in `tools/idea-decider/main.mts`, so another can take over.
 
 Asking the owner, building, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
