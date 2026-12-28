@@ -6,6 +6,7 @@ import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY } from "./boards"
 import { checkWorkflow, startDeciding, type Fetch } from "./github"
 import { logEvent } from "./log"
+import { askModel } from "./model"
 import { BadForm, read, type AiLike } from "./reader"
 
 export const MAX_WORDS = 2000
@@ -44,6 +45,7 @@ export interface DurableObjectNamespaceLike {
 
 export interface IdeaBoardEnv {
   IDEA_BOARDS: DurableObjectNamespaceLike
+  AI: AiLike
   /** What our agents send. Unset, their door is shut. */
   IDEAS_AGENT_TOKEN?: string
 }
@@ -107,6 +109,10 @@ export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fet
         if (parts[0] === "v1" && agent) {
           headers.set(AGENT_HEADER, await checkAgent(request, env.IDEAS_AGENT_TOKEN, now(), fetcher))
           if (parts.length === 3 && parts[2] === "boards" && request.method === "GET") return Response.json({ boards: Object.entries(BOARDS).map(([name, board]) => ({ app: name, ...board })) })
+          // Where the deciding agent's model answers. Its address ends the way OpenAI's does, because that's what the agent adds to the one it's given.
+          if (parts.slice(2).join("/") === "model/chat/completions" && request.method === "POST") {
+            return await askModel(env.AI, await readJson(new Request(request.url, { method: "POST", body: await readBody(request, MAX_DRAWING_BYTES) })))
+          }
         }
         if (parts[0] !== "v1" || parts[agent ? 2 : 1] !== "boards" || !Object.hasOwn(BOARDS, app)) throw new BoardError(404, "not_found", "no such board")
         if (!agent) phone(request)

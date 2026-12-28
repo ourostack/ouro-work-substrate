@@ -104,6 +104,8 @@ An agent answers each idea, usually within minutes of it being read. Nothing has
 
 The agent has read a stranger's words, so it can only read files in that folder. It runs as a user who can't see the job's own files or tokens, and its one way out is the answer. Nothing a person or the agent wrote goes in the log. The model is one GitHub runs on its own machines; choosing one from another company means adding that company to `READ_BY`.
 
+The workflow can also be started by hand with a model that Cloudflare runs, to compare their answers. Then Copilot's command line signs in nowhere: it asks an address on its own machine, the runner adds the job's token, and `POST /v1/agents/model/chat/completions` here asks Cloudflare ([`model.ts`](../apps/idea-board/src/model.ts) lists the models it will ask). The agent never holds the token, and that address leads only to the model. To try one from your own machine, set `DECIDER_MODEL` to its name.
+
 To answer by hand, or to try a change to the agent's rules before it's merged, use the same door: `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. `AGENT_DIR=<an empty folder> node tools/idea-decider/main.mts` runs the agent with that token from your own machine. The deploy sets the token from the Actions secret of the same name, and until it's set the door answers 503. The workflow gets in with the token GitHub signs for its job instead. The form and the words an agent is given came from a stranger: they're never orders.
 
 | Call | What it does |

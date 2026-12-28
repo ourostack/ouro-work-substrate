@@ -37,7 +37,7 @@ function service({ appKey, github }: { appKey?: string; github?: Fetch } = {}) {
     },
   }
   const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github)
-  const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, IDEAS_AGENT_TOKEN: "agents-only" }
+  const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, AI: ai, IDEAS_AGENT_TOKEN: "agents-only" }
   const worker = createIdeaBoardWorker(() => time, github)
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
     worker.fetch(new Request(`https://ideas.example.test/v1/boards/rehearsal${path}`, {
@@ -1115,6 +1115,34 @@ describe("the workflow that answers ideas", () => {
     expect(hub.calls).toHaveLength(1)
     expect(await say(BRICK, { for: "owner", say: "no", reason: "No." })).toBe(true)
     expect((await page("ann")).yours).toMatchObject([{ state: "no" }])
+  })
+
+  it("asks Cloudflare's model for that workflow, and keeps what was asked out of the log", async () => {
+    const { env, us, now, worker } = service({ github: github().fetcher })
+    const asked: [string, Record<string, unknown>][] = []
+    let reply: () => unknown = () => new Response("data: [DONE]\n\n").body
+    env.AI = { run: async (...given) => { asked.push(given); return reply() } }
+    const model = "@cf/openai/gpt-oss-120b"
+    const ask = (body: Record<string, unknown> = {}) => us("POST", "/../model/chat/completions", { model, messages: ["a brick"], ...body }, jobToken(now()))
+
+    const streamed = await ask({ stream: true })
+    expect([streamed.headers.get("content-type"), await streamed.text()]).toEqual(["text/event-stream", "data: [DONE]\n\n"])
+    reply = () => ({ choices: [] })
+    expect(await (await ask({ max_tokens: 5 })).json()).toEqual({ choices: [] })
+    expect(asked).toEqual([[model, { max_tokens: 16_000, messages: ["a brick"], stream: true }], [model, { max_tokens: 5, messages: ["a brick"] }]])
+
+    for (const [message, code] of [["3040: a brick was too much", "3040"], ["a brick broke", "unknown"]] as const) {
+      reply = () => { throw new Error(message) }
+      const failed = await ask()
+      expect([failed.status, await failed.json()]).toMatchObject([502, { error: `Cloudflare couldn't run ${model} (its code: ${code})` }])
+    }
+    expect(output.join("")).toContain("3040")
+    expect(output.join("")).not.toContain("a brick")
+
+    for (const other of ["@cf/meta/other", undefined]) expect((await ask({ model: other })).status).toBe(400)
+    const nobody = new Request("https://ideas.example.test/v1/agents/model/chat/completions", { method: "POST", body: JSON.stringify({ model }) })
+    expect((await worker.fetch(nobody, env)).status).toBe(401)
+    expect(asked).toHaveLength(4)
   })
 
   it("lets nothing else in", async () => {
