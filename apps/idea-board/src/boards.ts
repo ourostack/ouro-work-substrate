@@ -12,4 +12,4 @@ export const BOARDS: Record<string, BoardConfig> = {
 }
 
 /** The companies whose AI reads an idea. The first Send names them, so change this in the same pull request that changes who reads. */
-export const READ_BY = ["Cloudflare"]
+export const READ_BY = ["Cloudflare", "GitHub"]

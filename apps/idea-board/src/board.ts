@@ -31,6 +31,8 @@ const BAD_FORMS = 3
 const TRIES = 10
 /** How long one agent has with an idea before another is given it. */
 const GIVEN_MS = 20 * MINUTE_MS
+/** How many times that doubles, for one nothing comes of: about a day in the end. */
+const MAX_DOUBLED = 6
 /** How many of the board's ideas an agent is shown beside the one it answers. */
 const BESIDE = 300
 /** The most characters of earlier ideas the model gets, newest first, so a big board still fits. */
@@ -176,6 +178,10 @@ export function isCutOf(cut: string, words: string): boolean {
   return next === kept.length
 }
 
+/** In `called`, stands for every idea. */
+const EVERY = "*"
+const whatFor = (one: Waiting) => `${one.id} ${one.for} ${one.round}`
+
 export class Board {
   constructor(private readonly sql: SqlLike, private readonly now: () => number = Date.now) {
     sql.exec(`CREATE TABLE IF NOT EXISTS ideas (
@@ -199,7 +205,10 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS parts (n INTEGER PRIMARY KEY, part TEXT NOT NULL UNIQUE, whole TEXT NOT NULL)")
     sql.exec("CREATE INDEX IF NOT EXISTS parts_whole ON parts (whole)")
     // What our agents were given, wrote and looked at.
-    sql.exec("CREATE TABLE IF NOT EXISTS given (idea TEXT PRIMARY KEY, what TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+    sql.exec("DROP TABLE IF EXISTS given")
+    sql.exec("CREATE TABLE IF NOT EXISTS handed (idea TEXT PRIMARY KEY, what TEXT NOT NULL, until INTEGER NOT NULL, times INTEGER NOT NULL) WITHOUT ROWID")
+    // What a run was last started for, and when another may be.
+    sql.exec("CREATE TABLE IF NOT EXISTS called (idea TEXT PRIMARY KEY, what TEXT NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS jobs (idea TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
@@ -439,6 +448,8 @@ export class Board {
       this.release(id)
     }
     this.sql.exec("INSERT OR REPLACE INTO looked (idea, at) VALUES (?, ?)", id, this.now())
+    // Something came of it, so the next report on it isn't held.
+    for (const table of ["handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     return true
   }
 
@@ -452,13 +463,37 @@ export class Board {
     ].sort((a, b) => a.since - b.since)
   }
 
-  /** The next one for an agent. Nobody else is given it for a while, and an answer that comes later than that still counts. */
+  /** The next one for an agent. Nobody else is given it for a while, twice as long each time nothing comes of it. A later answer still counts. */
   next(): Waiting | null {
-    const given = new Map(([...this.sql.exec("SELECT idea, what FROM given WHERE at > ?", this.now() - GIVEN_MS)] as { idea: string; what: string }[]).map(({ idea, what }) => [idea, what]))
-    const next = this.waitingList().find((one) => one.for !== "owner" && given.get(one.id) !== `${one.for} ${one.round}`)
+    const held = this.held("handed")
+    const next = this.waitingList().find((one) => one.for !== "owner" && (held.get(whatFor(one)) ?? 0) <= this.now())
     if (!next) return null
-    this.sql.exec("INSERT OR REPLACE INTO given (idea, what, at) VALUES (?, ?, ?)", next.id, `${next.for} ${next.round}`, this.now())
+    const what = `${next.for} ${next.round}`
+    const [before] = [...this.sql.exec("SELECT times FROM handed WHERE idea = ? AND what = ?", next.id, what)] as { times: number }[]
+    const times = before?.times ?? 0
+    this.sql.exec("INSERT OR REPLACE INTO handed (idea, what, until, times) VALUES (?, ?, ?, ?)", next.id, what, this.now() + GIVEN_MS * 2 ** Math.min(times, MAX_DOUBLED), times + 1)
     return next
+  }
+
+  /** What needs an agent, and when each may next have a run started for it: not while an agent has it, or a run is on its way. */
+  toCall(): (Waiting & { at: number })[] {
+    const [handed, called] = [this.held("handed"), this.held("called")]
+    const all = called.get(`${EVERY} ${EVERY}`) ?? 0
+    return this.waitingList().filter((one) => one.for !== "owner").map((one) => ({ ...one, at: Math.max(one.since, all, handed.get(whatFor(one)) ?? 0, called.get(whatFor(one)) ?? 0) }))
+  }
+
+  private held(table: "handed" | "called"): Map<string, number> {
+    return new Map(([...this.sql.exec(`SELECT idea, what, until FROM ${table}`)] as { idea: string; what: string; until: number }[]).map(({ idea, what, until }) => [`${idea} ${what}`, until]))
+  }
+
+  /** Nothing is started for anything before `until`. */
+  hold(until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO called (idea, what, until) VALUES (?, ?, ?)", EVERY, EVERY, until)
+  }
+
+  /** A run was started for this one. Nothing more is started for it before `until`. */
+  called(one: Waiting, until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO called (idea, what, until) VALUES (?, ?, ?)", one.id, `${one.for} ${one.round}`, until)
   }
 
   /** The ideas one might be the same as, newest first. */
@@ -467,6 +502,13 @@ export class Board {
       .map((row) => ({ id: row.id, words: [row.board_words, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": ") || (this.form(row.id)?.[0]!.board ?? ""), state: row.state }))
       .filter(({ words }) => words !== "")
       .slice(0, BESIDE)
+  }
+
+  /** What other people sent that the board doesn't show, among the ideas an agent is told about, to check that no answer quotes it. */
+  unshown(id: string): string[] {
+    return this.rows(
+      "id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') AND (state NOT IN ('idea', 'building', 'in') OR bug = 1 OR board_words IS NULL) ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE,
+    ).map((row) => row.words!)
   }
 
   /** Everything typed, to check that nothing public quotes it. */
@@ -735,7 +777,7 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    for (const table of ["shown", "forms", "jobs", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["shown", "forms", "jobs", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.readSoon(id)
   }
 
@@ -746,7 +788,7 @@ export class Board {
 
   private remove(row: Row): void {
     const { id } = row
-    for (const table of ["photos", "to_read", "forms", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["photos", "to_read", "forms", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
     if (row.joined_to === null) {
       const onBoard = this.visible(row, null)

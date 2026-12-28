@@ -7,9 +7,9 @@ import { BoardHandler, createIdeaBoardWorker, type DurableObjectStateLike } from
 export class IdeaBoard extends DurableObject {
   private readonly handler: BoardHandler
 
-  constructor(ctx: DurableObjectStateLike, env: { AI: AiLike }) {
+  constructor(ctx: DurableObjectStateLike, env: { AI: AiLike; GITHUB_APP_PRIVATE_KEY?: string }) {
     super(ctx, env)
-    this.handler = new BoardHandler(ctx, env.AI)
+    this.handler = new BoardHandler(ctx, env.AI, env.GITHUB_APP_PRIVATE_KEY)
   }
 
   fetch(request: Request): Promise<Response> {

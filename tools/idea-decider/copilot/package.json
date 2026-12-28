@@ -1,0 +1,8 @@
+{
+  "name": "idea-decider-copilot",
+  "private": true,
+  "description": "The agent that .github/workflows/decide-ideas.yml runs, pinned.",
+  "dependencies": {
+    "@github/copilot": "1.0.129"
+  }
+}
