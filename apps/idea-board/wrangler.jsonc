@@ -10,6 +10,7 @@
   "routes": [{ "pattern": "ideas.ouro.bot", "custom_domain": true }],
   // Cloudflare's own log of each request holds its address, and a picture's address is what lets somebody see it.
   "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "ai": { "binding": "AI" },
   "durable_objects": {
     "bindings": [{ "name": "IDEA_BOARDS", "class_name": "IdeaBoard" }]
   },

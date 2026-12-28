@@ -3,6 +3,7 @@
 // Nobody but its sender sees an idea until it's answered and on the board. A person is only ever the SHA-256 of the
 // random id their app made, and never leaves this file. Every step can run twice.
 import { createHash, randomUUID } from "node:crypto"
+import type { Read, ToRead } from "./reader"
 
 /** The part of Cloudflare's `SqlStorage` the board uses. */
 export interface SqlLike {
@@ -23,6 +24,9 @@ const ANSWERED: readonly State[] = ["idea", "building", "in"]
 /** The order an idea goes through, so a late "seen" never takes somebody back to an earlier one. */
 const ORDER: readonly State[] = ["sent", "deciding", "asked", "kept", "idea", "building", "in", "no"]
 const DAY_MS = 24 * 60 * 60 * 1000
+const MINUTE_MS = 60 * 1000
+/** How many forms that break a rule it takes before the idea goes on without one. */
+const BAD_FORMS = 3
 
 /** Most ideas each part of the board sends at once; `find` reaches the rest. */
 export const PAGE = 50
@@ -123,7 +127,7 @@ export function hasVersion(version: string, wanted: string): boolean {
   return true
 }
 
-function squash(text: string): string {
+export function squash(text: string): string {
   return text.trim().replace(/\s+/gu, " ")
 }
 
@@ -152,6 +156,9 @@ export class Board {
     // The state each person has looked at. The phone says which one that was, so an answer it never got is still news.
     sql.exec("CREATE TABLE IF NOT EXISTS shown (idea TEXT, person TEXT, state TEXT NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS reports (idea TEXT, person TEXT, at INTEGER NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
+    // What's waiting to be read, and what came of it.
+    sql.exec("CREATE TABLE IF NOT EXISTS to_read (idea TEXT PRIMARY KEY, tries INTEGER NOT NULL, next_at INTEGER NOT NULL) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS forms (idea TEXT PRIMARY KEY, form TEXT NOT NULL) WITHOUT ROWID")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
     sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
   }
@@ -188,6 +195,7 @@ export class Board {
       "INSERT INTO ideas (id, person, words, state, round, bug, sent_at, moved_at) VALUES (?, ?, ?, 'sent', 1, 0, ?, ?)", id, person, words, this.now(), this.now(),
     )
     if (photo !== null) this.sql.exec("INSERT INTO photos (idea, base64) VALUES (?, ?)", id, photo)
+    this.readSoon(id)
   }
 
   /** New words replace the old ones and go round again. A picture that came with them stays. */
@@ -240,6 +248,7 @@ export class Board {
     if (row.person === person) throw new BoardError(409, "yours", "that one's yours; take it back instead")
     this.unwant(id, person)
     this.sql.exec("INSERT INTO reports (idea, person, at) VALUES (?, ?, ?)", id, person, this.now())
+    if (row.words !== null) this.readSoon(id)
   }
 
   takeBack(id: string, person: string): void {
@@ -266,6 +275,62 @@ export class Board {
     if (row && row.person !== null && row.person === viewer.person) return this.yours(row, viewer, address)
     if (!row || !this.canSee(row, viewer.person)) throw new BoardError(404, "not_found", "no such idea")
     return this.other(row, viewer, address)
+  }
+
+  // Reading
+
+  /** When the next idea is due to be read, or null when none is waiting. */
+  readAt(): number | null {
+    const [{ at }] = [...this.sql.exec("SELECT MIN(next_at) AS at FROM to_read")] as [{ at: number | null }]
+    return at
+  }
+
+  /** The next idea due, beside those that came before it: the first one in is the one others join. */
+  toRead(): ToRead | null {
+    const [row] = this.rows("id = (SELECT idea FROM to_read WHERE next_at <= ? ORDER BY next_at, idea LIMIT 1)", this.now())
+    if (!row) return null
+    const others = this.rows(
+      "joined_to IS NULL AND state <> 'kept' AND (sent_at < ? OR (sent_at = ? AND id < ?)) ORDER BY moved_at DESC, id", row.sent_at, row.sent_at, row.id,
+    )
+    return { id: row.id, round: row.round, words: row.words!, others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line)! })) }
+  }
+
+  /** Keeps the filled-in form. Two ideas in one Send become two, each with its own part of the words. */
+  haveRead(id: string, round: number, ideas: Read[]): boolean {
+    const row = this.rows("id = ? AND round = ?", id, round)[0]
+    if (!row) return false
+    this.sql.exec("DELETE FROM to_read WHERE idea = ?", id)
+    const split = ideas.length > 1 && row.state === "sent" && row.joined_to === null
+    this.keepForm(id, split ? ideas.slice(0, 1) : ideas)
+    if (!split) return true
+    this.sql.exec("UPDATE ideas SET words = ? WHERE id = ?", ideas[0]!.said, id)
+    for (const idea of ideas.slice(1)) {
+      const part = randomUUID()
+      this.sql.exec(
+        "INSERT INTO ideas (id, person, words, state, round, bug, sent_at, moved_at) VALUES (?, ?, ?, 'sent', 1, 0, ?, ?)", part, row.person, idea.said, row.sent_at, row.moved_at,
+      )
+      this.sql.exec("INSERT INTO photos (idea, base64) SELECT ?, base64 FROM photos WHERE idea = ?", part, id)
+      this.keepForm(part, [idea])
+    }
+    return true
+  }
+
+  /** The model couldn't be reached, or its form broke a rule. It's asked again, and an idea never waits on a form that can't be had. */
+  notRead(id: string, round: number, badForm: boolean): void {
+    const row = this.rows("id = ? AND round = ?", id, round)[0]
+    if (!row) return
+    const [{ tries }] = [...this.sql.exec("UPDATE to_read SET tries = tries + 1 WHERE idea = ? RETURNING tries", id)] as [{ tries: number }]
+    if (badForm && tries >= BAD_FORMS) {
+      this.haveRead(id, round, [{ kind: "unsure", said: squash(row.words!), board: null, same: null }])
+      return
+    }
+    this.sql.exec("UPDATE to_read SET next_at = ? WHERE idea = ?", this.now() + (badForm ? 0 : Math.min(10, 2 ** (tries - 1)) * MINUTE_MS), id)
+  }
+
+  /** What the form says about an idea, or null while it's waiting to be read. */
+  form(id: string): Read[] | null {
+    const [found] = [...this.sql.exec("SELECT form FROM forms WHERE idea = ?", id)] as { form: string }[]
+    return found ? JSON.parse(found.form) as Read[] : null
   }
 
   // What happens to an idea. `round` is the one that was read, so an answer to words since changed does nothing.
@@ -480,6 +545,14 @@ export class Board {
     return true
   }
 
+  private readSoon(id: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO to_read (idea, tries, next_at) VALUES (?, 0, ?)", id, this.now())
+  }
+
+  private keepForm(id: string, ideas: Read[]): void {
+    this.sql.exec("INSERT OR REPLACE INTO forms (idea, form) VALUES (?, ?)", id, JSON.stringify(ideas))
+  }
+
   private rubOut(row: Row): void {
     if (row.drawing !== null) this.sql.exec("DELETE FROM pictures WHERE name = ?", row.drawing)
   }
@@ -491,7 +564,8 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    this.sql.exec("DELETE FROM shown WHERE idea = ?", id)
+    for (const table of ["shown", "forms"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    this.readSoon(id)
   }
 
   /** What was joined to an idea that isn't what it was goes back to be read by itself. */
@@ -501,7 +575,7 @@ export class Board {
 
   private remove(row: Row): void {
     const { id } = row
-    this.sql.exec("DELETE FROM photos WHERE idea = ?", id)
+    for (const table of ["photos", "to_read", "forms"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
     if (row.joined_to === null) {
       const onBoard = this.visible(row, null)
