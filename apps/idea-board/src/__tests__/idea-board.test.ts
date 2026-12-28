@@ -545,8 +545,6 @@ describe("reading an idea", () => {
     expect(board.form(ideaId("wall"))).toEqual([{ said: "a brick, in the wheel", kind: "idea", board: "a brick,", same: BRICK }])
     expect((await page("cat")).others).toEqual([])
     expect((await page("bob")).yours).toMatchObject([{ words: "a  brick,\nin the wheel", state: "sent" }])
-    // Nothing is waiting, so nothing wakes it.
-    expect(alarms).toHaveLength(2)
   })
 
   it("makes two ideas in one Send into two, each with their own words and the photo", async () => {
@@ -1050,8 +1048,10 @@ describe("the workflow that answers ideas", () => {
     // With the owner, it's no agent's to answer.
     await say(BRICK, { say: "deciding", job: JOB })
     pass(HOUR)
+    const woken = alarms.length
     await read()
     expect(hub.runs()).toBe(3)
+    expect(alarms).toHaveLength(woken)
   })
 
   it("asks again in a minute when GitHub refuses, without logging what it said", async () => {
