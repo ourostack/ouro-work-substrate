@@ -110,7 +110,7 @@ To answer by hand, or to try a change to the agent's rules before it's merged, u
 
 | Call | What it does |
 | --- | --- |
-| `GET /v1/agents/boards` | Each board's `app`, its `owner`, and the `repo` its code is in |
+| `GET /v1/agents/boards` | Each board's `app`, its `owner`, the `repo` its code is in, and whether it `builds` |
 | `POST …/:app/next` | `{next, beside}`: the oldest idea or report nobody has, or `null`, and the ideas it might be the same as. No other agent is given it for 20 minutes, twice as long each time nothing comes of it. A later answer still counts |
 | `GET …/:app/waiting` | Everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). It gives nothing out |
 | `GET …/:app/ideas/:id/photo` | The JPEG that came with it |
@@ -119,7 +119,7 @@ To answer by hand, or to try a change to the agent's rules before it's merged, u
 
 Each answer carries the `round` it was given with:
 
-- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words. It'll be public, so it's refused when it repeats six of the person's words in a row, or the whole of an idea of four or five words. In a language written without spaces, each character counts as a word. A program can't tell a name in two or three words, so leave those out yourself.
+- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words, with everything `line` says, because whoever builds it never sees `line`. It'll be public, so it's refused when it repeats six of the person's words in a row, or the whole of an idea of four or five words. In a language written without spaces, each character counts as a word. A program can't tell a name in two or three words, so leave those out yourself.
 - `{"say": "no", "reason"}`, with up to 300 characters.
 - `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
 - `{"say": "same", "as": "<id>"}` joins it to another. 409 `not_there` means that other one has gone since, so answer this one again.
@@ -134,9 +134,9 @@ One secret starts this and opens the issues below, and it has no other copy. `GI
 
 A yes becomes an issue in the app's repository, where our agents take their work from ([`issues.ts`](../apps/idea-board/src/issues.ts)). It's opened at "Yes, that!", after a day without an answer, or straight away when nothing was asked. When several are ready, the one most people wait for is opened first.
 
-- **What it says**: the `job` from the answer, the line the sender was shown (unless it repeats their words), whether it's something broken, and how many people wait for it. It never holds what the person typed, their photo or anything about them.
+- **What it says**: the `job` from the answer, whether it's something broken, and how many people wait for it. It never holds what the person typed, the line they were shown (which may repeat their words), their photo or anything about them.
 - **When somebody is assigned**, the board says it's being made. It asks GitHub every five minutes while an issue waits for somebody. Until then the number of people is brought up to date once an hour.
-- **When nobody wants it any more**, because it was taken back or kept off the board, the issue is closed as not planned. If somebody else asked for the same thing, it stays open for them. Once an idea is in the app, its issue is left alone.
+- **When nobody wants it any more**, because everybody who did took it back or it was kept off the board, the issue is closed as not planned. If somebody else asked for the same thing, it stays open for them. Once an idea is in the app, its issue is left alone.
 - **When GitHub can't be reached**, the Worker logs `issue_failed` and tries again in a minute. Each issue carries a key, so one whose number never came back is found instead of opened twice.
 
 ## What isn't here yet

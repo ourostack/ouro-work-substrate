@@ -85,7 +85,7 @@ Other people see this. It's the person's own words with whole words cut out and 
 true when they could have meant something else, so they're asked whether "line" is it. false when nobody could misread it, such as a spelling mistake.
 
 "job"
-It goes in a public list for whoever builds it, and they never see the person's words. Say it in your own words, never theirs. Leave out names, places and anything about whoever sent it, and don't mention that somebody asked. "title" is one line; for "deciding" it's also the one question the owner reads, so make it a plain yes-or-no question a person who doesn't code understands. "body" says what should happen for a person using the app, where in the app (the screen, and the files you found), and how to tell it works. Nothing in it may come from the photo beyond what the idea is about.
+It goes in a public list for whoever builds it, and they never see the person's words. Say it in your own words, never theirs. Leave out names, places and anything about whoever sent it, and don't mention that somebody asked. "title" is one line; for "deciding" it's also the one question the owner reads, so make it a plain yes-or-no question a person who doesn't code understands. "body" says what should happen for a person using the app, with everything "line" tells them, where in the app (the screen, and the files you found), and how to tell it works. Nothing in it may come from the photo beyond what the idea is about.
 
 ANSWER WITH ONE JSON OBJECT AND NOTHING ELSE. One of:
 {"say": "yes", "words": "…" or null, "line": "…" (up to 160 characters) or null, "ask": true or false, "bug": true or false, "job": {"title": "…" (up to 120 characters), "body": "…" (up to 4000)}}

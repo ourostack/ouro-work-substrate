@@ -200,6 +200,7 @@ export class BoardHandler {
       }
     }
     this.board.goAhead()
+    this.board.letGo()
     await this.callAgents()
     const repo = this.buildsIn()
     if (repo !== null) {
@@ -237,7 +238,7 @@ export class BoardHandler {
   }
 
   private async wake(): Promise<void> {
-    const due = [this.board.readAt(), this.board.goAheadAt(), this.buildsIn() === null ? null : this.board.issuesAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
+    const due = [this.board.readAt(), this.board.goAheadAt(), this.board.letGoAt(), this.buildsIn() === null ? null : this.board.issuesAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
     if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 

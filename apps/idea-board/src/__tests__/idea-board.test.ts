@@ -1043,12 +1043,12 @@ describe("a yes becomes an issue", () => {
     // The one most people want goes first.
     const [brick, plain, snake] = it.issues
     expect(brick!.title).toBe(JOB.title)
-    expect(brick!.body).toMatch(/^Show it where the day would be\.\n\n\*\*What they were told would happen:\*\* There'd be a brick on the wheel\.\n\n\*\*Waiting for it:\*\* 2 people\n/)
+    expect(brick!.body).toMatch(/^Show it where the day would be\.\n\n\*\*Waiting for it:\*\* 2 people\n/)
     expect(brick!.body).not.toMatch(/Ann|Elm/)
     expect(snake!.body).toContain("**This is something broken**")
     expect(snake!.body).toContain("**Waiting for it:** 1 person\n")
-    expect(snake!.body).not.toMatch(/hiss|told would/)
-    expect(plain!.body).not.toContain("told would")
+    expect(snake!.body).not.toMatch(/hiss/)
+    expect(plain!.body).toContain("**Waiting for it:** 1 person\n")
     expect(output.join("")).not.toMatch(/Elm|hiss/)
   })
 
@@ -1180,7 +1180,7 @@ describe("a yes becomes an issue", () => {
 
   it("goes on under whoever else asked, and is left alone once it's in", async () => {
     const it = building()
-    await it.yes("ann", "brick")
+    await it.yes("ann", "brick", { line: null })
     await it.send("bob", "same")
     await it.read()
     it.board.join(ideaId("same"), 1, BRICK)
@@ -1192,6 +1192,72 @@ describe("a yes becomes an issue", () => {
     await it.ok("DELETE", `/ideas/${ideaId("same")}`, "bob")
     await it.read()
     expect(it.issues).toMatchObject([{ state: "open" }])
+  })
+
+  it("closes it when the last person who wanted it goes, after its sender did", async () => {
+    const it = building()
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"]] as const) {
+      await it.yes(who, name)
+      await it.want("dan", name)
+    }
+    it.fails.push({ method: "POST", as: 502 })
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"]] as const) await it.ok("DELETE", `/ideas/${ideaId(name)}`, who)
+    expect((await it.page("dan")).others).toHaveLength(3)
+    await it.want("dan", "brick", false)
+    expect(it.alarms.at(-1)).toBe(it.now())
+    await it.ok("DELETE", "/ideas", "dan")
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues.map(({ state }) => state)).toEqual(["closed", "closed"])
+    expect((await it.page("eve")).others).toEqual([])
+  })
+
+  it("opens nothing for one its last person left while another was being opened", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("cat", "brick")
+    await it.yes("bob", "snake")
+    await it.want("dan", "snake")
+    await it.ok("DELETE", `/ideas/${ideaId("snake")}`, "bob")
+    it.during.push(() => it.want("dan", "snake", false))
+    await it.read()
+    expect(it.issues).toHaveLength(1)
+  })
+
+  it("puts the number right on the others when one can't be changed, and on one that was found again", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    it.fails.push({ method: "POST", as: "lost" })
+    await it.read()
+    for (const name of ["brick", "snake"]) await it.want("cat", name)
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0])).toEqual(["1 person", "1 person"])
+    it.fails.push({ method: "PATCH", as: 403 })
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0]).sort()).toEqual(["1 person", "2 people"])
+    // Everything else goes on as usual meanwhile.
+    expect(it.alarms.at(-1)).toBe(it.now() + 5 * MINUTE)
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0])).toEqual(["2 people", "2 people"])
+  })
+
+  it("tries again when GitHub can't say what became of one", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    it.fails.push({ method: "GET", as: 502 })
+    await it.read()
+    expect(it.issues[0]!.state).toBe("open")
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues[0]!.state).toBe("closed")
   })
 
   it("lets go of an issue somebody deleted", async () => {
@@ -1211,6 +1277,8 @@ describe("a yes becomes an issue", () => {
 
   it("opens nothing for a board that doesn't build, or without the App's key", async () => {
     const quiet = service()
+    // An alarm set before the board knew which app it is.
+    await quiet.read()
     await quiet.send("ann", "brick")
     await quiet.read()
     quiet.answer("brick")

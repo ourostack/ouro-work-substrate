@@ -139,9 +139,6 @@ export interface Job {
 export interface ToBuild {
   id: string
   job: Job
-  line: string | null
-  /** Everything typed, only to check that the issue doesn't quote it. */
-  words: string | null
   bug: boolean
   people: number
   /** Set once an issue was asked for and its number never came back. */
@@ -592,6 +589,20 @@ export class Board {
     return at === null ? null : at + DAY_MS
   }
 
+  /** Yeses whose sender took them back and that nobody else wants any more. */
+  private left(): Row[] {
+    return this.rows("person IS NULL AND state IN ('idea', 'building')").filter(({ id }) => this.people(id) === 0)
+  }
+
+  /** Those leave the board, and their issues are closed. */
+  letGo(): void {
+    for (const row of this.left()) this.remove(row)
+  }
+
+  letGoAt(): number | null {
+    return this.left().length === 0 ? null : 0
+  }
+
   /** The app this board is, once anything has been asked of it. */
   get app(): string | null {
     return this.fact("app") as string | null
@@ -610,18 +621,19 @@ export class Board {
   private unopened(): ToBuild[] {
     return this.rows("state = 'idea' AND joined_to IS NULL AND id IN (SELECT idea FROM jobs) AND id NOT IN (SELECT idea FROM issues WHERE number IS NOT NULL AND idea IS NOT NULL) ORDER BY moved_at, id").map((row) => {
       const [begun] = [...this.sql.exec("SELECT key, begun FROM issues WHERE idea = ?", row.id)] as { key: string; begun: number }[]
-      return { id: row.id, job: this.job(row.id)!, line: row.line, words: row.words, bug: row.bug === 1, people: this.count(row.id, "") ?? 0, key: begun?.key ?? null, begun: begun?.begun ?? null }
+      return { id: row.id, job: this.job(row.id)!, bug: row.bug === 1, people: this.people(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
     })
   }
 
   /** Says no when the idea was taken back or taken off while others were being opened. */
   opening(id: string, key: string): boolean {
-    if (this.rows("id = ? AND state = 'idea' AND joined_to IS NULL", id).length === 0) return false
+    if (this.rows("id = ? AND state = 'idea' AND joined_to IS NULL", id).length === 0 || this.people(id) === 0) return false
     this.sql.exec("INSERT INTO issues (key, idea, begun) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET begun = excluded.begun", key, id, this.now())
     return true
   }
 
-  opened(key: string, number: number, people: number): void {
+  /** `people` is how many the issue says are waiting, or null when that isn't known. */
+  opened(key: string, number: number, people: number | null): void {
     this.sql.exec("UPDATE issues SET number = ?, people = ?, counted_at = ? WHERE key = ?", number, people, this.now(), key)
   }
 
@@ -642,11 +654,11 @@ export class Board {
 
   /** Issues nobody has taken whose number of people is out of date. */
   miscounted(): { key: string; number: number; people: number }[] {
-    const issues = [...this.sql.exec("SELECT key, number, people, idea FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL AND counted_at <= ?", this.now() - RECOUNT_MS)] as { key: string; number: number; people: number; idea: string }[]
-    return issues.map(({ key, number, people, idea }) => ({ key, number, before: people, people: this.count(idea, "") ?? 0 })).filter(({ before, people }) => before !== people)
+    const issues = [...this.sql.exec("SELECT key, number, people, idea FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL AND counted_at <= ?", this.now() - RECOUNT_MS)] as { key: string; number: number; people: number | null; idea: string }[]
+    return issues.map(({ key, number, people, idea }) => ({ key, number, before: people, people: this.people(idea) })).filter(({ before, people }) => before !== people)
   }
 
-  counted(key: string, people: number): void {
+  counted(key: string, people: number | null): void {
     this.sql.exec("UPDATE issues SET people = ?, counted_at = ? WHERE key = ?", people, this.now(), key)
   }
 
@@ -740,7 +752,7 @@ export class Board {
 
   private asWaiting(row: Row, what: Waiting["for"], since: number): Waiting {
     return {
-      id: row.id, round: row.round, for: what, since, people: this.count(row.id, "") ?? 0,
+      id: row.id, round: row.round, for: what, since, people: this.people(row.id),
       photo: [...this.sql.exec("SELECT idea FROM photos WHERE idea = ?", row.id)].length > 0,
       form: this.form(row.id), words: row.board_words, line: row.line, says: row.says, job: this.job(row.id),
     }
@@ -796,6 +808,11 @@ export class Board {
     const row = this.rows("id = ?", id)[0]
     if (!row || (row.person !== person && !this.visible(row, person))) throw new BoardError(404, "not_found", "no such idea")
     return row
+  }
+
+  /** How many people want it, whoever sent it included. */
+  private people(id: string): number {
+    return this.count(id, "") ?? 0
   }
 
   private count(id: string, person: string): number | null {
