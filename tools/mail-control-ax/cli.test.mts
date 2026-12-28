@@ -85,12 +85,27 @@ test("mailbox commands refuse without --json before contacting the service", asy
       assert.match(err.join(""), /--json/);
       assert.match(err.join(""), /not.*shown again/i);
       assert.match(err.join(""), /rotate-keys/);
+      assert.match(err.join(""), /cannot recover/i);
       assert.equal(out.join(""), "");
     }
     assert.equal(service.calls.length, 0);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox command help explains the one-time private key handoff", async () => {
+  for (const command of ["ensure", "rotate-keys"]) {
+    const { out, stdio } = io();
+    assert.equal(await runCli(mailControlCli, ["mailbox", command, "--help"], stdio), 0);
+    assert.match(out.join(""), /requires --json/i);
+    assert.match(out.join(""), /keep.*private/i);
+    assert.match(out.join(""), /vault/i);
+    if (command === "rotate-keys") {
+      assert.match(out.join(""), /rotate-keys <agentId> --rotate-mailbox/);
+      assert.match(out.join(""), /rotate-keys <agentId> --owner-email <email>\s+--rotate-source-grant/);
+    }
   }
 });
 

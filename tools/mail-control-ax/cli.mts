@@ -135,8 +135,16 @@ const commands = generated.commands.map((def) => {
   const flags = def.name === "health" ? { url: CONNECTION_FLAGS.url } : { ...def.flags, ...CONNECTION_FLAGS };
   return defineCommand<unknown>({
     ...def,
+    summary: def.name === "health" ? def.summary : `${def.summary} Requires --json; keep output private and store new keys in the owning vault.`,
     flags,
-    examples: [def.name === "health" ? "mail-control health --url <address> --json" : `mail-control ${def.name} <agentId> --token-file <file> --url <address> --json`],
+    examples: def.name === "health"
+      ? ["mail-control health --url <address> --json"]
+      : def.name === "mailbox rotate-keys"
+        ? [
+            "mail-control mailbox rotate-keys <agentId> --rotate-mailbox --token-file <file> --url <address> --json",
+            "mail-control mailbox rotate-keys <agentId> --owner-email <email> --rotate-source-grant --token-file <file> --url <address> --json",
+          ]
+        : ["mail-control mailbox ensure <agentId> --token-file <file> --url <address> --json"],
     run: (input, context) => {
       if (def.name !== "health" && !context.json) {
         throw new AxError({
@@ -144,7 +152,7 @@ const commands = generated.commands.map((def) => {
           exit: exits.code("usage"),
           thing: def.name,
           problem: "nothing was done; private keys require --json and earlier keys are not shown again",
-          fix: "rerun with --json, keep the output private and store new keys in the owning vault; if a key is lost, see mail-control mailbox rotate-keys --help",
+          fix: "rerun with --json, keep the output private and store new keys in the owning vault; if a key is lost, see mail-control mailbox rotate-keys --help. Rotation cannot recover mail encrypted to a lost key",
         });
       }
       return run(fromCli(twin as never, input));
