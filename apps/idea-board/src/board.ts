@@ -464,7 +464,7 @@ export class Board {
   /** The ideas one might be the same as, newest first. */
   beside(id: string): { id: string; words: string; state: State }[] {
     return this.rows("id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') ORDER BY moved_at DESC, id", id)
-      .map((row) => ({ id: row.id, words: [row.board_words ?? this.form(row.id)?.[0]!.board, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": "), state: row.state }))
+      .map((row) => ({ id: row.id, words: [row.board_words, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": ") || (this.form(row.id)?.[0]!.board ?? ""), state: row.state }))
       .filter(({ words }) => words !== "")
       .slice(0, BESIDE)
   }

@@ -32,9 +32,11 @@ function flag(value: unknown, name: string): boolean {
   return value
 }
 
-/** Where a language is written without spaces, each character counts as a word. */
-const wordsOf = (said: string) =>
-  said.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]|[\p{L}\p{N}\p{M}]+/gu) ?? []
+/** The scripts written without spaces between words, where each character counts as one. */
+const UNSPACED = String.raw`[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]`
+const LETTER = String.raw`[\p{L}\p{N}\p{M}]`
+const WORDS = new RegExp(`(?=${LETTER})${UNSPACED}|(?:(?!${UNSPACED})${LETTER})+`, "gu")
+const wordsOf = (said: string) => said.toLowerCase().match(WORDS) ?? []
 
 function parseJob(value: unknown, theirs: string): Job {
   const { title, body } = Object(value) as Record<string, unknown>

@@ -305,7 +305,7 @@ describe("the same idea twice", () => {
     board.join(ideaId("second"), 1, ideaId("first"))
     answer("first", { say: "kept", reason: "It has an address in it." })
     expect((await page("bob")).yours).toMatchObject([{ state: "sent", answer: null }])
-    expect(board.join(ideaId("second"), 2, ideaId("first"))).toBe(false)
+    expect(() => board.join(ideaId("second"), 2, ideaId("first"))).toThrow("isn't there any more")
     expect(answer("second", YES, 2)).toBe(true)
   })
 
@@ -323,11 +323,11 @@ describe("the same idea twice", () => {
   it("never joins an idea to itself, to one that's gone, to a joined one or after its words changed", async () => {
     const { board, send, page } = service()
     for (const [who, name] of [["ann", "a"], ["bob", "b"], ["cat", "c"]] as const) await send(who, name)
-    expect(board.join(ideaId("a"), 1, ideaId("a"))).toBe(false)
-    expect(board.join(ideaId("a"), 1, ideaId("none"))).toBe(false)
+    expect(() => board.join(ideaId("a"), 1, ideaId("a"))).toThrow("isn't there any more")
+    expect(() => board.join(ideaId("a"), 1, ideaId("none"))).toThrow("isn't there any more")
     expect(board.join(ideaId("a"), 2, ideaId("b"))).toBe(false)
     board.join(ideaId("a"), 1, ideaId("b"))
-    expect(board.join(ideaId("c"), 1, ideaId("a"))).toBe(false)
+    expect(() => board.join(ideaId("c"), 1, ideaId("a"))).toThrow("isn't there any more")
     // Joining the one others are joined to brings them along.
     expect(board.join(ideaId("b"), 1, ideaId("c"))).toBe(true)
     board.answer(ideaId("c"), 1, YES)
@@ -852,6 +852,8 @@ describe("what our agents do", () => {
     }
     expect(await quoted("short", "Ann Smith, Elm Street", "Asked by ann smith elm street.")).toBe("quotes_them")
     expect(await quoted("cjk", "我叫王小明住在幸福路请加一块砖", "They wrote 王小明住在幸福路.")).toBe("quotes_them")
+    expect(await quoted("mixed", "iPhoneで王小明住在幸福路", "They wrote iPhoneで王小明住在幸福路.")).toBe("quotes_them")
+    expect(await quoted("long", "ケーキ屋の田中花子に", "They wrote ケーキ屋の田中花子に.")).toBe("quotes_them")
     expect(await quoted("two", "dark mode", "Add a dark mode.")).toBe(true)
   })
 
