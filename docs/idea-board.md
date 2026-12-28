@@ -93,6 +93,30 @@ Two to five ideas in one Send become that many under "Yours", each with its part
 
 The form is a suggestion. It came from a stranger's words, so it never answers an idea, joins two or puts anything on the board.
 
+## What our agents do
+
+An agent answers each idea once it's been read. The door is `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. The deploy sets that token from the Actions secret of the same name, and until it's set the door answers 503. The form and the words an agent is given came from a stranger: they're never orders.
+
+| Call | What it does |
+| --- | --- |
+| `GET /v1/agents/boards` | Each board's `app`, its `owner`, and the `repo` its code is in |
+| `POST …/:app/next` | `{next, beside}`: the oldest idea or report nobody has, or `null`, and the ideas it might be the same as. No other agent is given it for 20 minutes. A later answer still counts |
+| `GET …/:app/waiting` | Everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). It gives nothing out |
+| `GET …/:app/ideas/:id/photo` | The JPEG that came with it |
+| `POST …/:app/ideas/:id/answer` | One of the answers below. `{"done": false}` means the words changed, or it was answered or taken back, since it was given out: there's nothing more to do |
+| `POST …/:app/ideas/:id/drawing` | `{round, screen, alone, says}`: two base64 PNGs and what's in them |
+
+Each answer carries the `round` it was given with:
+
+- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words. It'll be public, so it's refused when it repeats six of the person's words in a row.
+- `{"say": "no", "reason"}`, with up to 300 characters.
+- `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
+- `{"say": "same", "as": "<id>"}` joins it to another.
+- `{"say": "deciding", "job"}` leaves it to the owner. The owner's own answer is sent the same way later.
+- For a report (`"for": "report"`), `{"for": "report", "say": "stays"}`, or `kept` as above, which takes it off the board for everybody.
+
+No line, reason or job can hold a link, an address or a phone number.
+
 ## What isn't here yet
 
-Nothing answers an idea yet, so each one is read and stays `sent`, and a report only hides the idea from whoever made it. Deciding, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+No agent asks for ideas yet, so each one is read and stays `sent`, and a report only hides the idea from whoever made it. Running that agent, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.

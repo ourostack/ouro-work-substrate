@@ -60,3 +60,13 @@ jobs:
             exit 0
           fi
           printf '%s' "$EVENTS_ADMIN_TOKEN" | npx --yes wrangler@4.170.0 secret put EVENTS_ADMIN_TOKEN --config apps/event-relay/wrangler.jsonc
+      - name: Set the idea board's agent token
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          IDEAS_AGENT_TOKEN: ${{ secrets.IDEAS_AGENT_TOKEN }}
+        run: |
+          if [ -z "$IDEAS_AGENT_TOKEN" ]; then
+            echo "::notice::IDEAS_AGENT_TOKEN is not configured; the idea board answers 503 to our agents until it is."
+            exit 0
+          fi
+          printf '%s' "$IDEAS_AGENT_TOKEN" | npx --yes wrangler@4.170.0 secret put IDEAS_AGENT_TOKEN --config apps/idea-board/wrangler.jsonc
