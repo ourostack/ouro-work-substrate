@@ -4,6 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto"
 import { answer, MAX_LINE } from "./agents"
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY } from "./boards"
+import { checkWorkflow, startDeciding, type Fetch } from "./github"
 import { logEvent } from "./log"
 import { BadForm, read, type AiLike } from "./reader"
 
@@ -20,8 +21,20 @@ const VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/
 const MAX_FIND = 200
 /** How many ideas one alarm reads before it sets the next. */
 const READS = 20
+/** How long a run of the workflow has to pick up the idea it was started for before another is started, and how soon GitHub is asked again when it refuses. */
+const PICK_UP_MS = 10 * 60 * 1000
+const REFUSED_MS = 60 * 1000
+/** A run that has just started takes what comes in meanwhile, so no more start for this long. */
+const SPREAD_MS = 2 * 60 * 1000
+/** How many waiting ideas are worth another run, and the most that start at once. */
+const IDEAS_A_RUN = 5
+const MAX_RUNS = 3
+/** How the Worker tells a board which agent it let in. It's set on every request, so nobody outside can claim it. */
+const AGENT_HEADER = "x-idea-agent"
 /** What the phone shows, by the name it was sent under. */
 const SHOWN: Record<string, State> = { sent: "sent", asked: "asked", deciding: "deciding", kept: "kept", no: "no", yes: "idea", idea: "idea", building: "building", in: "in" }
+/** How every JPEG starts, in base64. */
+const JPEG = "/9j/"
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
 
 export interface DurableObjectNamespaceLike {
@@ -61,10 +74,16 @@ function phone(request: Request): string | null {
 
 const digest = (secret: string) => createHash("sha256").update(secret).digest()
 
-function checkAgent(request: Request, token: string | undefined): void {
-  if (!token) throw new BoardError(503, "no_agent_token", "IDEAS_AGENT_TOKEN isn't set on this Worker, so our agents can't be let in yet")
+/** Lets in an agent holding our token, or the workflow that answers ideas. Says which. */
+async function checkAgent(request: Request, token: string | undefined, now: number, fetcher: Fetch): Promise<"ours" | "workflow"> {
   const sent = request.headers.get("authorization")?.match(/^Bearer\s+(\S+)$/i)?.[1] ?? ""
+  if (sent.split(".").length === 3) {
+    await checkWorkflow(sent, now, fetcher)
+    return "workflow"
+  }
+  if (!token) throw new BoardError(503, "no_agent_token", "IDEAS_AGENT_TOKEN isn't set on this Worker, so our agents can't be let in yet")
   if (!timingSafeEqual(digest(sent), digest(token))) throw new BoardError(401, "not_an_agent", "this needs Authorization: Bearer <IDEAS_AGENT_TOKEN>")
+  return "ours"
 }
 
 async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBuffer> {
@@ -75,22 +94,24 @@ async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBu
   return body
 }
 
-export function createIdeaBoardWorker() {
+export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fetch = fetch) {
   return {
     async fetch(request: Request, env: IdeaBoardEnv): Promise<Response> {
       const parts = new URL(request.url).pathname.split("/").filter(Boolean)
       if (parts.length === 1 && parts[0] === "health") return Response.json({ ok: true, service: "ouro-idea-board" })
       const agent = parts[1] === "agents"
       const app = (agent ? parts[3] : parts[2]) ?? ""
+      const headers = new Headers(request.headers)
+      headers.delete(AGENT_HEADER)
       try {
         if (parts[0] === "v1" && agent) {
-          checkAgent(request, env.IDEAS_AGENT_TOKEN)
+          headers.set(AGENT_HEADER, await checkAgent(request, env.IDEAS_AGENT_TOKEN, now(), fetcher))
           if (parts.length === 3 && parts[2] === "boards" && request.method === "GET") return Response.json({ boards: Object.entries(BOARDS).map(([name, board]) => ({ app: name, ...board })) })
         }
         if (parts[0] !== "v1" || parts[agent ? 2 : 1] !== "boards" || !Object.hasOwn(BOARDS, app)) throw new BoardError(404, "not_found", "no such board")
         if (!agent) phone(request)
         const body = request.method === "PUT" || request.method === "POST" ? await readBody(request, agent ? MAX_DRAWING_BYTES : MAX_BODY_BYTES) : undefined
-        const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(body ? { body } : {}) })
+        const forwarded = new Request(request.url, { method: request.method, headers, ...(body ? { body } : {}) })
         return await env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never).fetch(forwarded)
       } catch (error) {
         return rejected(error, app)
@@ -122,7 +143,7 @@ function isPicture(value: unknown): value is string {
 }
 
 function parsePhoto({ photo = null }: Record<string, unknown>): string | null {
-  if (photo !== null && !isPicture(photo)) {
+  if (photo !== null && !(isPicture(photo) && photo.startsWith(JPEG))) {
     throw new BoardError(400, "bad_photo", `photo must be a base64 JPEG, up to ${MAX_PHOTO} characters`)
   }
   return photo
@@ -146,7 +167,11 @@ function parseSeen({ ideas }: Record<string, unknown>): [string, State][] {
 export class BoardHandler {
   readonly board: Board
 
-  constructor(private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly now: () => number = Date.now) {
+  /** `appKey` is the GitHub App's private key. */
+  constructor(
+    private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly appKey?: string,
+    private readonly now: () => number = Date.now, private readonly fetcher: Fetch = fetch,
+  ) {
     this.board = new Board(state.storage.sql, now)
   }
 
@@ -167,12 +192,31 @@ export class BoardHandler {
         logEvent({ level: "warn", component: "idea-board", event: "not_read", message: "an idea couldn't be read yet", meta: { reason: badForm ? error.message : String(error).match(/\b\d{4}\b/)?.[0] ?? "unknown" } })
       }
     }
+    await this.callAgents()
     await this.wake()
   }
 
+  /** Starts the workflow when something nobody has is waiting. Each run takes whatever's waiting, so a few are enough. */
+  private async callAgents(): Promise<void> {
+    const due = this.board.toCall().filter(({ at }) => at <= this.now())
+    if (due.length === 0) return
+    const runs = Math.min(MAX_RUNS, Math.ceil(due.length / IDEAS_A_RUN))
+    let started = 0
+    try {
+      if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
+      for (; started < runs; started++) await startDeciding(this.appKey, this.now(), this.fetcher)
+    } catch (error) {
+      logEvent({ level: "error", component: "idea-board", event: "not_called", message: "the workflow that answers ideas couldn't be started", meta: { reason: String(error) } })
+    }
+    this.board.hold(this.now() + (started > 0 ? SPREAD_MS : REFUSED_MS))
+    if (started === 0) return
+    for (const one of due) this.board.called(one, this.now() + PICK_UP_MS)
+    logEvent({ component: "idea-board", event: "called", message: "started the workflow that answers ideas", meta: { waiting: due.length, runs: started } })
+  }
+
   private async wake(): Promise<void> {
-    const at = this.board.readAt()
-    if (at !== null) await this.state.storage.setAlarm(Math.max(at, this.now()))
+    const due = [this.board.readAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
+    if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -203,6 +247,8 @@ export class BoardHandler {
     if (what === "GET ideas/photo") return new Response(Buffer.from(board.photo(id), "base64"), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } })
     if (what === "POST ideas/answer") {
       const body = await readJson(request)
+      // The workflow's agent has read a stranger's words, so it never speaks for the owner.
+      if (body.for === "owner" && request.headers.get(AGENT_HEADER) !== "ours") throw new BoardError(403, "not_the_owner", "the owner's answer comes from an agent the owner told")
       return Response.json({ done: this.state.storage.transactionSync(() => answer(board, id, body)) })
     }
     if (what === "POST ideas/drawing") {

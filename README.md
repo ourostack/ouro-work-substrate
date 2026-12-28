@@ -26,7 +26,7 @@ This repo owns the hosted pieces of the work substrate:
 - `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated Vaultwarden account creation.
 - `apps/trip-control`: Cloudflare Worker `ouro-trip-control` backed by R2 bucket `ouro-trips`.
 - `apps/event-relay`: Cloudflare Worker `ouro-event-relay` on `events.ouro.bot`. It takes GitHub and App Store Connect webhooks for agents and keeps them in a Durable Object per agent for the daemon on each of the agent's Macs to pull ([contract](docs/event-relay.md)).
-- `apps/idea-board`: Cloudflare Worker `ouro-idea-board` on `ideas.ouro.bot`. It keeps the "Got an idea?" board of every app, in a Durable Object per app ([contract](docs/idea-board.md)).
+- `apps/idea-board`: Cloudflare Worker `ouro-idea-board` on `ideas.ouro.bot`. It keeps the "Got an idea?" board of every app, in a Durable Object per app ([contract](docs/idea-board.md)). `tools/idea-decider` is the agent that answers what people send.
 - `infra/vault-host`: Vaultwarden for `vault.ouro.bot` on ouroboros-host (Colima VM + Cloudflare Tunnel), with its runbook.
 
 The local Ouroboros harness still owns the agent runtime, CLI, local senses, bounded read tools, setup guidance, and Ouro Mailbox UI. Hosted code belongs here; agent habitation code belongs there.

@@ -38,16 +38,25 @@ const LETTER = String.raw`[\p{L}\p{N}\p{M}]`
 const WORDS = new RegExp(`(?=${LETTER})${UNSPACED}|(?:(?!${UNSPACED})${LETTER})+`, "gu")
 const wordsOf = (said: string) => said.toLowerCase().match(WORDS) ?? []
 
+function quotes(text: string, theirs: string): boolean {
+  const said = ` ${wordsOf(text).join(" ")} `
+  const typed = wordsOf(theirs)
+  const run = Math.min(QUOTE, Math.max(SHORT_QUOTE, typed.length))
+  return typed.some((_, i) => i + run <= typed.length && said.includes(` ${typed.slice(i, i + run).join(" ")} `))
+}
+
+/** Somebody's words may ask for what others sent, so nothing the board doesn't show may come back in an answer. */
+function checkUnshown(board: Board, id: string, given: Answer): void {
+  const written = "job" in given ? `${given.job.title} ${given.job.body}` : ""
+  const text = `${"reason" in given ? given.reason : ""} ${"line" in given ? given.line ?? "" : ""} ${written}`
+  if (board.unshown(id).some((theirs) => quotes(text, theirs))) refuse("quotes_another", "that repeats an idea the board doesn't show, so say it in your own words")
+}
+
 function parseJob(value: unknown, theirs: string): Job {
   const { title, body } = Object(value) as Record<string, unknown>
   const job = { title: squash(text(title, "title", MAX_TITLE)), body: text(body, "body", MAX_JOB) }
   if (CONTACT.test(`${job.title} ${job.body}`)) refuse("bad_job", "the job is public, so it can't hold a link, an address or a phone number")
-  const said = ` ${wordsOf(`${job.title} ${job.body}`).join(" ")} `
-  const typed = wordsOf(theirs)
-  const run = Math.min(QUOTE, Math.max(SHORT_QUOTE, typed.length))
-  for (let i = 0; i + run <= typed.length; i++) {
-    if (said.includes(` ${typed.slice(i, i + run).join(" ")} `)) refuse("quotes_them", "the job is public, so say it in your own words and not theirs")
-  }
+  if (quotes(`${job.title} ${job.body}`, theirs)) refuse("quotes_them", "the job is public, so say it in your own words and not theirs")
   return job
 }
 
@@ -81,5 +90,7 @@ export function answer(board: Board, id: string, body: Record<string, unknown>):
   const from = body.for === "owner" ? "deciding" : "sent"
   if (say === "deciding" && from === "deciding") refuse("bad_say", "it's already with the owner")
   if (say === "same") return typeof body.as === "string" ? board.join(id, round, body.as, from) : refuse("bad_as", "as must be the id of the idea it's the same as")
-  return board.answer(id, round, parseAnswer(body, board.typed(id)), from)
+  const given = parseAnswer(body, board.typed(id))
+  checkUnshown(board, id, given)
+  return board.answer(id, round, given, from)
 }

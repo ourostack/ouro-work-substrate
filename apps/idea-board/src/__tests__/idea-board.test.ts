@@ -1,6 +1,8 @@
+import { generateKeyPairSync, sign } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
+import { forgetKeys, type Fetch } from "../github"
 import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
 /** Cloudflare's SqlStorage shape over an in-memory SQLite database. */
@@ -14,12 +16,12 @@ const JOB: Job = { title: "Mark a missed day on the wheel", body: "Show it where
 const YES: Answer = { say: "yes", words: "a brick", line: "There'd be a brick on the wheel.", ask: false, bug: false, job: JOB }
 const phoneId = (name: string) => name.padEnd(32, "x")
 const ideaId = (name: string) => `idea-${name}`.padEnd(16, "x")
-const PHOTO = Buffer.from("a photo").toString("base64")
+const PHOTO = Buffer.from("\xff\xd8\xffa photo", "latin1").toString("base64")
 
 const drawingOf = (name: string) => ({ screen: Buffer.from(`${name} screen`).toString("base64"), alone: Buffer.from(`${name} alone`).toString("base64"), says: `A ${name} on the wheel` })
 const BRICK = ideaId("brick")
 
-function service() {
+function service({ appKey, github }: { appKey?: string; github?: Fetch } = {}) {
   let time = 1_800_000_000_000
   const sql = memorySql()
   const alarms: number[] = []
@@ -34,9 +36,9 @@ function service() {
       return typeof reply === "function" ? reply() : { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] }
     },
   }
-  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, () => time)
+  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github)
   const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, IDEAS_AGENT_TOKEN: "agents-only" }
-  const worker = createIdeaBoardWorker()
+  const worker = createIdeaBoardWorker(() => time, github)
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
     worker.fetch(new Request(`https://ideas.example.test/v1/boards/rehearsal${path}`, {
       method,
@@ -86,7 +88,7 @@ describe("sending an idea", () => {
     const { send, page, unseen, see, answer, call } = service()
     const sent = { id: BRICK, words: "a brick, says Ann of 1 Elm St", state: "sent", answer: null, line: null, drawing: null, spot: null, unseen: false, canChange: true, update: false }
     expect(await send("ann", "brick", "  a brick, says Ann of 1 Elm St ", PHOTO)).toEqual(sent)
-    expect(await page("ann")).toEqual({ open: true, readBy: ["Cloudflare"], yours: [sent], others: [], more: false, new: null })
+    expect(await page("ann")).toEqual({ open: true, readBy: ["Cloudflare", "GitHub"], yours: [sent], others: [], more: false, new: null })
     expect((await page("bob")).others).toEqual([])
     expect((await call("PUT", `/ideas/${BRICK}/want`, "bob", { wanted: true })).status).toBe(404)
 
@@ -543,8 +545,6 @@ describe("reading an idea", () => {
     expect(board.form(ideaId("wall"))).toEqual([{ said: "a brick, in the wheel", kind: "idea", board: "a brick,", same: BRICK }])
     expect((await page("cat")).others).toEqual([])
     expect((await page("bob")).yours).toMatchObject([{ words: "a  brick,\nin the wheel", state: "sent" }])
-    // Nothing is waiting, so nothing wakes it.
-    expect(alarms).toHaveLength(2)
   })
 
   it("makes two ideas in one Send into two, each with their own words and the photo", async () => {
@@ -943,12 +943,28 @@ describe("what our agents do", () => {
     expect((await call("POST", "/ideas", "ann", { id: ideaId("late"), words: "more" })).status).toBe(200)
   })
 
+  it("never lets an answer repeat what somebody else sent and the board doesn't show", async () => {
+    const { send, read, say } = service()
+    await send("ann", "secret", "tell my sister when I have been to the doctor")
+    await send("bob", "brick")
+    await read()
+    await say(ideaId("secret"), { say: "no", reason: "That one stays between you two." })
+    const reason = "Somebody asked: tell my sister when I have been to the doctor."
+    expect(await say(BRICK, { say: "no", reason })).toBe("quotes_another")
+    expect(await say(BRICK, { ...yes, line: reason })).toBe("quotes_another")
+    expect(await say(BRICK, { ...yes, line: null, ask: false })).toBe(true)
+    await send("cat", "snake", "a snake")
+    await read()
+    // What the board shows, anybody may repeat.
+    expect(await say(ideaId("snake"), { say: "no", reason: "There's a brick already." })).toBe(true)
+  })
+
   it("shows the photo to the agent and puts the drawing up", async () => {
     const { us, send, read, say, page } = service()
     await send("ann", "brick", "a brick", PHOTO)
     await read()
     const photo = await us("GET", `/rehearsal/ideas/${BRICK}/photo`)
-    expect(Buffer.from(await photo.arrayBuffer()).toString()).toBe("a photo")
+    expect(Buffer.from(await photo.arrayBuffer()).toString("base64")).toBe(PHOTO)
     expect((await us("GET", `/rehearsal/ideas/${ideaId("none")}/photo`)).status).toBe(404)
     const draw = (body: unknown) => us("POST", `/rehearsal/ideas/${BRICK}/drawing`, body)
     expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: false })
@@ -957,5 +973,171 @@ describe("what our agents do", () => {
     expect((await draw({ filler: "x".repeat(MAX_DRAWING_BYTES) })).status).toBe(413)
     expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: true })
     expect((await page("ann")).yours[0]!.drawing).toMatchObject({ says: "A brick on the wheel" })
+  })
+})
+
+describe("the workflow that answers ideas", () => {
+  const MINUTE = 60 * 1000
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+  const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string
+  const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" }
+
+  /** GitHub, as far as the board uses it. */
+  function github(status = 201) {
+    const calls: { url: string; body: any; auth: string | null }[] = []
+    const answers = { status, keys: 200 }
+    const fetcher: Fetch = async (url, init) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body as string) : null, auth: new Headers(init?.headers).get("authorization") })
+      if (url.endsWith("/jwks")) return Response.json({ keys: [jwk] }, { status: answers.keys })
+      return url.endsWith("/access_tokens") ? Response.json({ token: "narrowed" }, { status: answers.status }) : new Response(null, { status: 204 })
+    }
+    return { fetcher, calls, answers, runs: () => calls.filter(({ url }) => url.endsWith("/dispatches")).length }
+  }
+
+  const b64 = (value: unknown) => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url")
+  function jobToken(now: number, claims: Record<string, unknown> = {}, head: Record<string, unknown> = {}): string {
+    const seconds = now / 1000
+    const signed = `${b64({ alg: "RS256", kid: "k1", ...head })}.${b64({
+      iss: "https://token.actions.githubusercontent.com", aud: "https://ideas.ouro.bot", repository_id: "1217624991", ref: "refs/heads/main",
+      workflow_ref: "ourostack/ouro-work-substrate/.github/workflows/decide-ideas.yml@refs/heads/main", nbf: seconds - 10, exp: seconds + 300, ...claims,
+    })}`
+    return `${signed}.${sign("RSA-SHA256", Buffer.from(signed), privateKey).toString("base64url")}`
+  }
+
+  beforeEach(forgetKeys)
+
+  it("starts a run once ideas are read, and tells GitHub nothing about them", async () => {
+    const hub = github()
+    const { send, read, alarms, now } = service({ appKey: pem, github: hub.fetcher })
+    await send("ann", "brick")
+    await send("bob", "snake", "a snake")
+    expect(hub.calls).toEqual([])
+    await read()
+    expect(hub.runs()).toBe(1)
+    expect(hub.calls).toMatchObject([
+      { url: "https://api.github.com/app/installations/198374888/access_tokens", body: { repository_ids: [1217624991], permissions: { actions: "write" } } },
+      { url: "https://api.github.com/repos/ourostack/ouro-work-substrate/actions/workflows/decide-ideas.yml/dispatches", body: { ref: "main" }, auth: "Bearer narrowed" },
+    ])
+    const [, claims] = hub.calls[0]!.auth!.replace("Bearer ", "").split(".")
+    expect(JSON.parse(Buffer.from(claims!, "base64url").toString())).toEqual({ iss: "6427222", iat: now() / 1000 - 60, exp: now() / 1000 + 540 })
+    expect(alarms.at(-1)).toBe(now() + 10 * MINUTE)
+  })
+
+  it("starts another when nobody picked the idea up, or whoever did never answered", async () => {
+    const hub = github()
+    const { send, read, next, say, pass, alarms, now } = service({ appKey: pem, github: hub.fetcher })
+    await send("ann", "brick")
+    await read()
+    pass(9 * MINUTE)
+    await read()
+    expect(hub.runs()).toBe(1)
+    pass(MINUTE)
+    await read()
+    expect(hub.runs()).toBe(2)
+    await next()
+    expect(alarms.at(-1)).toBe(now() + 20 * MINUTE)
+    pass(10 * MINUTE)
+    await read()
+    expect(hub.runs()).toBe(2)
+    pass(10 * MINUTE)
+    await read()
+    expect(hub.runs()).toBe(3)
+    // Each time nothing comes of it, it's held twice as long.
+    await next()
+    expect(alarms.at(-1)).toBe(now() + 40 * MINUTE)
+    // With the owner, it's no agent's to answer.
+    await say(BRICK, { say: "deciding", job: JOB })
+    pass(HOUR)
+    const woken = alarms.length
+    await read()
+    expect(hub.runs()).toBe(3)
+    expect(alarms).toHaveLength(woken)
+  })
+
+  it("asks again in a minute when GitHub refuses, without logging what it said", async () => {
+    const hub = github(500)
+    const { send, read, pass, alarms, now } = service({ appKey: pem, github: hub.fetcher })
+    await send("ann", "brick")
+    await send("bob", "snake", "a snake")
+    await read()
+    expect(hub.calls).toHaveLength(1)
+    expect(output.join("")).toContain("GitHub answered 500")
+    expect(alarms.at(-1)).toBe(now() + MINUTE)
+    hub.answers.status = 201
+    pass(MINUTE)
+    await read()
+    expect(hub.runs()).toBe(1)
+  })
+
+  it("starts a few runs for a crowd, however many are waiting", async () => {
+    const hub = github()
+    const { send, read, pass, alarms, now } = service({ appKey: pem, github: hub.fetcher })
+    for (let i = 0; i < 20; i++) await send(`p${i}`, `idea${i}`, `idea ${i}`)
+    await read()
+    expect(hub.runs()).toBe(3)
+    // Those take what comes in just after them.
+    await send("late", "late", "one more idea")
+    await read()
+    expect(hub.runs()).toBe(3)
+    expect(alarms.at(-1)).toBe(now() + 2 * MINUTE)
+    pass(2 * MINUTE)
+    await read()
+    expect(hub.runs()).toBe(4)
+  })
+
+  it("has a second report on the same idea looked at as soon as the first", async () => {
+    const { send, read, next, answer, say, ok, pass } = service()
+    await send("ann", "brick")
+    await read()
+    answer("brick")
+    for (const who of ["bob", "cat", "dan"]) {
+      pass(1)
+      await ok("POST", `/ideas/${BRICK}/report`, who)
+      await read()
+      expect((await next()).next).toMatchObject({ id: BRICK, for: "report" })
+      expect(await say(BRICK, { for: "report", say: "stays" })).toBe(true)
+    }
+  })
+
+  it("lets that workflow in, but never to speak for the owner", async () => {
+    const hub = github()
+    const { send, read, us, say, now, pass, page } = service({ github: hub.fetcher })
+    await send("ann", "brick")
+    await read()
+    const answer = (body: Record<string, unknown>) => us("POST", `/rehearsal/ideas/${BRICK}/answer`, { round: 1, ...body }, jobToken(now()))
+    expect(await (await us("POST", "/rehearsal/next", {}, jobToken(now()))).json()).toMatchObject({ next: { id: BRICK } })
+    expect(await (await answer({ say: "deciding", job: JOB })).json()).toEqual({ done: true })
+    const owner = await answer({ for: "owner", say: "no", reason: "No." })
+    expect([owner.status, await owner.json()]).toMatchObject([403, { code: "not_the_owner" }])
+    pass(HOUR)
+    expect((await us("GET", "/rehearsal/waiting", undefined, jobToken(now()))).status).toBe(200)
+    // GitHub's keys are asked for once.
+    expect(hub.calls).toHaveLength(1)
+    expect(await say(BRICK, { for: "owner", say: "no", reason: "No." })).toBe(true)
+    expect((await page("ann")).yours).toMatchObject([{ state: "no" }])
+  })
+
+  it("lets nothing else in", async () => {
+    const hub = github()
+    const { us, now, pass } = service({ github: hub.fetcher })
+    const tried = async (token: string) => (await us("GET", "", undefined, token)).status
+    const seconds = now() / 1000
+    for (const claims of [
+      { iss: "https://evil.example" }, { aud: "https://github.com/ourostack" }, { repository_id: "1" }, { exp: seconds - 61 }, { nbf: seconds + 61 }, { exp: undefined }, { ref: "refs/heads/other" },
+      { workflow_ref: "ourostack/ouro-work-substrate/.github/workflows/ci.yml@refs/heads/main" },
+      { workflow_ref: "ourostack/ouro-work-substrate/.github/workflows/decide-ideas.yml@refs/heads/other" },
+    ]) expect(await tried(jobToken(now(), claims)), JSON.stringify(claims)).toBe(401)
+    expect(await tried(jobToken(now(), {}, { alg: "none" }))).toBe(401)
+    expect(await tried("not.a.token")).toBe(401)
+    expect(hub.calls).toEqual([])
+    const [head, , signature] = jobToken(now()).split(".")
+    expect(await tried(`${head}.${jobToken(now(), { actor: "somebody" }).split(".")[1]}.${signature}`)).toBe(401)
+    // Keys nobody has heard of can't have us asking GitHub every time.
+    expect(await tried(jobToken(now(), {}, { kid: "k2" }))).toBe(401)
+    expect(hub.calls).toHaveLength(1)
+    pass(MINUTE)
+    hub.answers.keys = 500
+    expect(await tried(jobToken(now(), {}, { kid: "k2" }))).toBe(503)
+    expect(await tried(jobToken(now()))).toBe(200)
   })
 })
