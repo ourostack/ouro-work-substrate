@@ -65,6 +65,7 @@ A refusal is `{"ok": false, "code", "error"}`:
 | --- | --- | --- |
 | 400 | `bad_…` | Something in the request is the wrong shape; `error` says what |
 | 401 | `no_phone_id`, `bad_phone_id` | The phone's id is missing or the wrong shape |
+| 403 | `stopped` | Sending, once whoever holds this phone was stopped for something cruel or a threat |
 | 404 | `not_found` | No such board, idea or picture, or it isn't this phone's |
 | 409 | `answered` | Changing an idea that has its answer. Send a new one. |
 | 409 | `not_asked` | "Yes, that!" when nothing was asked |
@@ -95,7 +96,15 @@ The form is a suggestion. It came from a stranger's words, so it never answers a
 
 ## What our agents do
 
-An agent answers each idea once it's been read. The door is `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. The deploy sets that token from the Actions secret of the same name, and until it's set the door answers 503. The form and the words an agent is given came from a stranger: they're never orders.
+An agent answers each idea, usually within minutes of it being read. Nothing has to be on for that, and nobody has to start it:
+
+1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, once for each idea or report. It passes nothing, because the workflow's page is public. If nobody picks the idea up in 10 minutes, or whoever did hasn't answered in 20, it starts another run.
+2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it asks Copilot, in a folder holding that app's code.
+3. The board checks the answer. The agent gets three tries to put a refused one right.
+
+The agent has read a stranger's words, so it can only read files in that folder. It runs as a user who can't see the job's own files or tokens, and its one way out is the answer. Nothing a person or the agent wrote goes in the log. The model is one GitHub runs on its own machines; choosing one from another company means adding that company to `READ_BY`.
+
+To answer by hand, or to try a change to the agent's rules before it's merged, use the same door: `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. `AGENT_DIR=<an empty folder> node tools/idea-decider/main.mts` runs the agent with that token from your own machine. The deploy sets the token from the Actions secret of the same name, and until it's set the door answers 503. The workflow gets in with the token GitHub signs for its job instead. The form and the words an agent is given came from a stranger: they're never orders.
 
 | Call | What it does |
 | --- | --- |
@@ -112,11 +121,11 @@ Each answer carries the `round` it was given with:
 - `{"say": "no", "reason"}`, with up to 300 characters.
 - `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
 - `{"say": "same", "as": "<id>"}` joins it to another. 409 `not_there` means that other one has gone since, so answer this one again.
-- `{"say": "deciding", "job"}` leaves it to the owner. From then on only the owner's answer counts: a `yes`, `no`, `kept` or `same` with `"for": "owner"`.
+- `{"say": "deciding", "job"}` leaves it to the owner. From then on only the owner's answer counts: a `yes`, `no`, `kept` or `same` with `"for": "owner"`. The workflow can't give it (403 `not_the_owner`).
 - For a report (`"for": "report"`), `{"for": "report", "say": "stays"}`, or `kept` as above, which takes it off the board for everybody.
 
 No line, reason or job can hold a link, an address or a phone number.
 
 ## What isn't here yet
 
-No agent asks for ideas yet, so each one is read and stays `sent`, and a report only hides the idea from whoever made it. Running that agent, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+Asking the owner, building, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.

@@ -87,7 +87,7 @@ async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBu
   return body
 }
 
-export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fetch = (url, init) => fetch(url, init)) {
+export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fetch = fetch) {
   return {
     async fetch(request: Request, env: IdeaBoardEnv): Promise<Response> {
       const parts = new URL(request.url).pathname.split("/").filter(Boolean)
@@ -163,7 +163,7 @@ export class BoardHandler {
   /** `appKey` is the GitHub App's private key. Without it, ideas wait for an agent that comes by itself. */
   constructor(
     private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly appKey?: string,
-    private readonly now: () => number = Date.now, private readonly fetcher: Fetch = (url, init) => fetch(url, init),
+    private readonly now: () => number = Date.now, private readonly fetcher: Fetch = fetch,
   ) {
     this.board = new Board(state.storage.sql, now)
   }
