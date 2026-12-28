@@ -5,14 +5,13 @@ import { spawn } from "node:child_process"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { decideAll, type Board } from "./decide.mts"
+import { madeUp } from "./made-up.mts"
 import { openDoor } from "./model.mts"
 
 const BOARDS = "https://ideas.ouro.bot/v1/agents/boards"
 /** GitHub runs this one on its own machines. One whose name starts with `@cf/` runs at Cloudflare, asked through the board. Change `READ_BY` in apps/idea-board/src/boards.ts with it. */
 const MODEL = process.env.DECIDER_MODEL || "mai-code-2"
 const atCloudflare = MODEL.startsWith("@cf/")
-/** The one that can't look at pictures. */
-const BLIND = "@cf/openai/gpt-oss-120b"
 
 function needed(name: string): string {
   const value = process.env[name]
@@ -52,7 +51,7 @@ const secret: Record<string, string> = atCloudflare || !process.env.COPILOT_GITH
 const provider: Record<string, string> = atCloudflare ? {
   COPILOT_OFFLINE: "true",
   COPILOT_PROVIDER_BASE_URL: (await openDoor({ to: new URL("model/chat/completions", BOARDS).href, token, log: (line) => console.log(line) })).url,
-  COPILOT_PROVIDER_VISION: String(MODEL !== BLIND),
+  COPILOT_PROVIDER_VISION: "true",
   COPILOT_PROVIDER_MAX_PROMPT_TOKENS: "110000",
   COPILOT_PROVIDER_MAX_OUTPUT_TOKENS: "16000",
 } : {}
@@ -95,9 +94,10 @@ async function copilotIn(cwd: string, prompt: string, photo: Uint8Array | null, 
 await mkdir(work, { recursive: true })
 await copilotIn(work, "Answer with the one word: ready", null, 2 * 60 * 1000, true)
 
+const log = (line: string) => console.log(line)
 const left = await decideAll({
   ask,
-  call: async (method, path, body) => {
+  call: process.env.MADE_UP === "true" ? madeUp(log, Date.now) : async (method, path, body) => {
     const response = await fetch(`${BOARDS}${path}`, {
       method, headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -106,7 +106,7 @@ const left = await decideAll({
     return { status: response.status, json, bytes: async () => new Uint8Array(await response.arrayBuffer()) }
   },
   secrets: [process.env.COPILOT_GITHUB_TOKEN, ourToken].filter((secret) => secret !== undefined && secret !== ""),
-  log: (line) => console.log(line),
+  log,
   now: Date.now,
 })
 if (left > 0) process.exitCode = 1

@@ -4,9 +4,8 @@ import { BoardError } from "./board"
 import { logEvent } from "./log"
 import type { AiLike } from "./reader"
 
-/** The ones the job may ask for. Cloudflare runs each on its own machines and keeps nothing it's sent. */
+/** The ones the job may ask for. Cloudflare runs each on its own machines and keeps nothing it's sent, and each can look at a photo. */
 export const AGENT_MODELS = [
-  "@cf/openai/gpt-oss-120b",
   "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
   "@cf/thinkingmachines/inkling-2-small",
   "@cf/qwen/qwen3.8-27b",
