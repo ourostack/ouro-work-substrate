@@ -4,11 +4,10 @@ import { BoardError } from "./board"
 import { logEvent } from "./log"
 import type { AiLike } from "./reader"
 
-/** The ones the job may ask for. Cloudflare runs each on its own machines and keeps nothing it's sent, and each can look at a photo. */
+/** The ones the job may ask for: the one it uses, and one to compare it with. Cloudflare runs each on its own machines, and each can look at a photo. */
 export const AGENT_MODELS = [
   "@cf/deepseek-ai/deepseek-v4.1-flash-1214",
   "@cf/thinkingmachines/inkling-2-small",
-  "@cf/qwen/qwen3.8-27b",
 ]
 
 /** Room for thinking and an answer. Cloudflare gives some models 256 tokens when nothing is said. */

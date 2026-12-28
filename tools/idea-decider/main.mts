@@ -9,9 +9,8 @@ import { madeUp } from "./made-up.mts"
 import { openDoor } from "./model.mts"
 
 const BOARDS = "https://ideas.ouro.bot/v1/agents/boards"
-/** GitHub runs this one on its own machines. One whose name starts with `@cf/` runs at Cloudflare, asked through the board. Change `READ_BY` in apps/idea-board/src/boards.ts with it. */
-const MODEL = process.env.DECIDER_MODEL || "mai-code-2"
-const atCloudflare = MODEL.startsWith("@cf/")
+/** Cloudflare runs it, and it's asked through the board. The ones the board will ask are in apps/idea-board/src/model.ts. */
+const MODEL = process.env.DECIDER_MODEL || "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
 
 function needed(name: string): string {
   const value = process.env[name]
@@ -46,15 +45,14 @@ function run(command: string, args: string[], options: { cwd?: string; env?: Rec
   })
 }
 
-/** What Copilot needs to be let use the model: GitHub's token, or the address of one at Cloudflare and no sign-in at all. */
-const secret: Record<string, string> = atCloudflare || !process.env.COPILOT_GITHUB_TOKEN ? {} : { COPILOT_GITHUB_TOKEN: process.env.COPILOT_GITHUB_TOKEN }
-const provider: Record<string, string> = atCloudflare ? {
+/** Points Copilot's command line at the model. It signs in nowhere. */
+const provider: Record<string, string> = {
   COPILOT_OFFLINE: "true",
   COPILOT_PROVIDER_BASE_URL: (await openDoor({ to: new URL("model/chat/completions", BOARDS).href, token, log: (line) => console.log(line) })).url,
   COPILOT_PROVIDER_VISION: "true",
   COPILOT_PROVIDER_MAX_PROMPT_TOKENS: "110000",
   COPILOT_PROVIDER_MAX_OUTPUT_TOKENS: "16000",
-} : {}
+}
 
 /** Each app's code, fetched once. */
 const code = new Map<string, Promise<string>>()
@@ -81,10 +79,8 @@ async function copilotIn(cwd: string, prompt: string, photo: Uint8Array | null, 
   ]
   try {
     // sudo swaps the PATH for its own, and only its own user can stop what it started.
-    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ms, open, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...provider, ...secret } })
-    return await run("sudo", ["--user", agentUser, "--set-home", "--preserve-env=COPILOT_GITHUB_TOKEN", "--", "timeout", `${Math.ceil(ms / 1000)}`, "env", `PATH=${process.env.PATH}`, ...Object.entries(provider).map(([name, value]) => `${name}=${value}`), copilot, "--secret-env-vars=COPILOT_GITHUB_TOKEN", ...args], {
-      cwd, input: prompt, open, env: { PATH: process.env.PATH!, ...secret },
-    })
+    if (!agentUser) return await run(copilot, args, { cwd, input: prompt, timeout: ms, open, env: { PATH: process.env.PATH!, HOME: process.env.HOME!, ...provider } })
+    return await run("sudo", ["--user", agentUser, "--set-home", "--", "timeout", `${Math.ceil(ms / 1000)}`, "env", `PATH=${process.env.PATH}`, ...Object.entries(provider).map(([name, value]) => `${name}=${value}`), copilot, ...args], { cwd, input: prompt, open })
   } finally {
     await rm(picture, { force: true })
   }
@@ -105,7 +101,7 @@ const left = await decideAll({
     const json = () => response.json().catch(() => { throw new Error(`the board answered ${response.status} with something that isn't JSON`) })
     return { status: response.status, json, bytes: async () => new Uint8Array(await response.arrayBuffer()) }
   },
-  secrets: [process.env.COPILOT_GITHUB_TOKEN, ourToken].filter((secret) => secret !== undefined && secret !== ""),
+  secrets: ourToken ? [ourToken] : [],
   log,
   now: Date.now,
 })
