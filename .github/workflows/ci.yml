@@ -60,6 +60,10 @@ jobs:
       - coverage
       - worker
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # One at a time, so the second of two quick merges finds the version published instead of racing to publish it again.
+    concurrency:
+      group: npm-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
