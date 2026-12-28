@@ -12,7 +12,7 @@ Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service
 
 ## Add an app
 
-Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `rehearsal` is for made-up ideas: build screens against it and try the whole line there.
+Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `builds` says whether a yes becomes an issue in its `repo`; the GitHub App Ouro Idea Boards has to be let into that repository first. `rehearsal` is for made-up ideas and has `builds` off, because the issues would be real: build screens against it.
 
 ## Contract (v1)
 
@@ -128,8 +128,17 @@ Each answer carries the `round` it was given with:
 
 No line, reason or job can hold a link, an address or a phone number, or repeat what somebody else sent that the board doesn't show (400 `quotes_another`).
 
-One secret starts this, and it has no other copy. `GITHUB_APP_PRIVATE_KEY`, on the `ouro-idea-board` Worker, is the App's key in PKCS#8 form; without it nothing starts, and the Worker logs `not_called` every minute. To replace it, make a new key on the App's page, turn it into PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`), set it with `wrangler secret put`, then delete the old one there.
+One secret starts this and opens the issues below, and it has no other copy. `GITHUB_APP_PRIVATE_KEY`, on the `ouro-idea-board` Worker, is the App's key in PKCS#8 form; without it nothing starts and no issue opens, and the Worker logs `not_called` or `issue_failed` every minute. To replace it, make a new key on the App's page, turn it into PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`), set it with `wrangler secret put`, then delete the old one there.
+
+## How a yes gets built
+
+A yes becomes an issue in the app's repository, where our agents take their work from ([`issues.ts`](../apps/idea-board/src/issues.ts)). It's opened at "Yes, that!", after a day without an answer, or straight away when nothing was asked. When several are ready, the one most people wait for is opened first.
+
+- **What it says**: the `job` from the answer, the line the sender was shown (unless it repeats their words), whether it's something broken, and how many people wait for it. It never holds what the person typed, their photo or anything about them.
+- **When somebody is assigned**, the board says it's being made. It asks GitHub every five minutes while an issue waits for somebody. Until then the number of people is brought up to date once an hour.
+- **When nobody wants it any more**, because it was taken back or kept off the board, the issue is closed as not planned. If somebody else asked for the same thing, it stays open for them. Once an idea is in the app, its issue is left alone.
+- **When GitHub can't be reached**, the Worker logs `issue_failed` and tries again in a minute. Each issue carries a key, so one whose number never came back is found instead of opened twice.
 
 ## What isn't here yet
 
-Asking the owner, building, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+Asking the owner, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.

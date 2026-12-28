@@ -990,7 +990,7 @@ describe("a yes becomes an issue", () => {
     const fails: { method: string; as: number | "lost" }[] = []
     const calls: { method: string; path: string; body: any }[] = []
     const during: (() => unknown)[] = []
-    const made: { clock: () => number } = { clock: () => 0 }
+    let clock = () => 0
     const github: Fetch = async (address, init) => {
       const url = new URL(address)
       const method = init!.method!
@@ -998,6 +998,7 @@ describe("a yes becomes an issue", () => {
       if (url.pathname.endsWith("/dispatches")) return new Response(null, { status: 204 })
       if (url.pathname.endsWith("/access_tokens") && "actions" in body.permissions) return Response.json({ token: "runs" })
       calls.push({ method, path: url.pathname, body })
+      if (url.pathname.endsWith("/access_tokens")) return Response.json({ token: "issues" })
       const at = fails.findIndex((fail) => fail.method === method)
       const fail = at < 0 ? undefined : fails.splice(at, 1)[0]!
       if (typeof fail?.as === "number") return new Response("a secret of GitHub's", { status: fail.as })
@@ -1005,29 +1006,27 @@ describe("a yes becomes an issue", () => {
         if (fail) throw new Error("the connection was lost")
         return Response.json(value)
       }
-      if (url.pathname.endsWith("/access_tokens")) return reply({ token: "issues" })
       const number = Number(url.pathname.match(/\/issues\/(\d+)$/)?.[1])
       const issue = issues.find((one) => one.number === number)
       if (method === "POST") {
-        issues.push({ number: issues.length + 1, state: "open", assignees: [], touched: made.clock(), ...body })
+        issues.push({ number: issues.length + 1, state: "open", assignees: [], touched: clock(), ...body })
         await during.shift()?.()
         return reply(issues.at(-1))
       }
-      if (method === "PATCH") return reply(Object.assign(issue!, body, { touched: made.clock() }))
+      if (method === "PATCH") return reply(Object.assign(issue!, body, { touched: clock() }))
       if (number) return issue ? reply(issue) : new Response(null, { status: 404 })
       const { since, creator, state, page, per_page } = Object.fromEntries(url.searchParams)
       expect([creator, state]).toEqual(["ouro-idea-boards[bot]", "all"])
       const from = (Number(page) - 1) * Number(per_page)
       return reply(issues.filter(({ touched }) => touched >= Date.parse(since!)).slice(from, from + Number(per_page)))
     }
-    const made2 = service({ appKey: pem, github, boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true } } })
-    made.clock = made2.now
+    const made = service({ appKey: pem, github, boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true } } })
+    clock = made.now
     const yes = async (who: string, name: string, given: Partial<Extract<Answer, { say: "yes" }>> = {}, words = "a brick") => {
-      await made2.send(who, name, words)
-      await made2.read()
-      made2.answer(name, { ...(YES as Extract<Answer, { say: "yes" }>), words: null, ...given })
+      await made.send(who, name, words)
+      made.answer(name, { ...(YES as Extract<Answer, { say: "yes" }>), words: null, ...given })
     }
-    return { ...made2, issues, fails, calls, during, yes, asks: (method: string) => calls.filter((call) => call.method === method && call.path.includes("/issues")).length }
+    return { ...made, issues, fails, calls, during, yes, asks: (method: string) => calls.filter((call) => call.method === method && call.path.includes("/issues")).length }
   }
   const stateOf = async ({ page }: Pick<ReturnType<typeof service>, "page">, who: string) => (await page(who)).yours[0]!.state
 
@@ -1042,7 +1041,7 @@ describe("a yes becomes an issue", () => {
     expect(it.issues).toHaveLength(3)
     expect(it.calls[0]).toEqual({ method: "POST", path: "/app/installations/198374888/access_tokens", body: { repositories: ["duck"], permissions: { issues: "write" } } })
     // The one most people want goes first.
-    const [brick, snake, plain] = it.issues
+    const [brick, plain, snake] = it.issues
     expect(brick!.title).toBe(JOB.title)
     expect(brick!.body).toMatch(/^Show it where the day would be\.\n\n\*\*What they were told would happen:\*\* There'd be a brick on the wheel\.\n\n\*\*Waiting for it:\*\* 2 people\n/)
     expect(brick!.body).not.toMatch(/Ann|Elm/)
@@ -1075,50 +1074,37 @@ describe("a yes becomes an issue", () => {
     const it = building()
     // More than one page of them, touched since.
     for (let i = 1; i <= 100; i++) it.issues.push({ number: i, title: "", body: null, state: "open", assignees: [], touched: it.now() })
-    it.fails.push({ method: "POST", as: 200 }, { method: "POST", as: "lost" })
-    it.fails.shift()
-    await it.send("ann", "brick")
-    await it.read()
-    it.answer("brick")
-    it.fails.length = 0
-    let posts = 0
-    const lose = () => { if (posts++ === 0) throw new Error("the connection was lost") }
-    it.during.push(lose)
+    await it.yes("ann", "brick")
+    it.fails.push({ method: "POST", as: "lost" })
     await it.read()
     expect(it.issues).toHaveLength(101)
     expect(it.alarms.at(-1)).toBe(it.now() + MINUTE)
     await it.read()
-    expect(it.asks("POST")).toBe(1)
     it.pass(MINUTE)
     await it.read()
     expect([it.issues.length, it.asks("POST")]).toEqual([101, 1])
 
     await it.yes("bob", "snake")
-    it.fails.push({ method: "GET", as: 502 })
-    it.calls.length = 0
-    it.during.length = 0
+    it.fails.push({ method: "POST", as: 502 })
     await it.read()
-    expect(it.issues).toHaveLength(102)
+    expect(it.issues).toHaveLength(101)
+    it.pass(MINUTE)
+    await it.read()
+    expect([it.issues.length, it.asks("POST")]).toEqual([102, 3])
     expect(output.join("")).toContain("GitHub answered 502")
     expect(output.join("")).not.toContain("a secret of GitHub's")
   })
 
-  it("opens it later when GitHub refuses, and the others go on", async () => {
+  it("goes on with the others when one can't be opened", async () => {
     const it = building()
     await it.yes("ann", "brick")
     await it.yes("bob", "snake")
-    it.pass(1)
-    // `yes` reads the next one, so by now the first is open already.
+    it.fails.push({ method: "POST", as: 403 })
+    await it.read()
     expect(it.issues).toHaveLength(1)
-    await it.send("cat", "duck")
+    it.pass(MINUTE)
     await it.read()
-    it.answer("duck")
-    it.issues.length = 0
-    const refuse: Fetch = async () => new Response("a secret of GitHub's", { status: 403 })
-    expect(await refuse("")).toBeTruthy()
-    it.during.push(() => { throw new Error("no") })
-    await it.read()
-    expect(it.issues.length).toBeGreaterThan(0)
+    expect(it.issues).toHaveLength(2)
   })
 
   it("hears when somebody takes it, and keeps the number right until then", async () => {
@@ -1169,9 +1155,8 @@ describe("a yes becomes an issue", () => {
 
   it("leaves no issue for one taken back while issues were being opened", async () => {
     const it = building()
-    for (const [who, name] of [["ann", "brick"], ["bob", "snake"]] as const) await it.send(who, name)
-    await it.read()
-    for (const name of ["brick", "snake"]) it.answer(name, { ...(YES as Extract<Answer, { say: "yes" }>) })
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
     // While the first is opened, both are taken back.
     it.during.push(async () => {
       await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
@@ -1180,16 +1165,16 @@ describe("a yes becomes an issue", () => {
     await it.read()
     expect(it.issues.map(({ state }) => state)).toEqual(["closed"])
 
-    // And one whose reply was lost, then taken back; and one that was never made.
+    // One was opened with its reply lost and one never was. Then both are taken back.
     await it.yes("cat", "duck")
-    it.during.push(() => { throw new Error("the connection was lost") })
+    await it.yes("dan", "goose")
+    it.fails.push({ method: "POST", as: "lost" }, { method: "POST", as: 502 })
     await it.read()
     await it.ok("DELETE", `/ideas/${ideaId("duck")}`, "cat")
-    await it.yes("dan", "goose")
-    it.fails.push({ method: "POST", as: 200 })
-    it.fails.length = 0
+    await it.ok("DELETE", `/ideas/${ideaId("goose")}`, "dan")
     it.pass(MINUTE)
     await it.read()
+    expect(it.issues).toHaveLength(2)
     expect(it.issues[1]).toMatchObject({ state: "closed", state_reason: "not_planned" })
   })
 
