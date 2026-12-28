@@ -350,6 +350,7 @@ describe("taking it back", () => {
     await want("bob", "plain")
     await ok("DELETE", `/ideas/${ideaId("plain")}`, "ann")
     expect((await page("bob")).others).toEqual([])
+    expect((await call("PUT", `/ideas/${ideaId("plain")}/want`, "bob", { wanted: false })).status).toBe(404)
     expect((await call("POST", "/ideas", "ann", { id: ideaId("plain"), words: "a brick" })).status).toBe(410)
   })
 
