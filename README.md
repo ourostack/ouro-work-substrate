@@ -20,7 +20,7 @@ The code here is intentionally small, sober, and warm. Small because private wor
 
 This repo owns the hosted pieces of the work substrate:
 
-- `packages/work-protocol`: shared records, routing helpers, encryption helpers, Screener/Imbox placement, registry logic, and machine-readable contracts published to npm as `@ouro.bot/work-protocol` so the harness and these services share one copy. Its JSON Schema, OpenAPI document and golden fixtures are the wire contract; see [docs/work-protocol.md](docs/work-protocol.md).
+- `packages/work-protocol`: shared records, routing helpers, encryption helpers, Screener/Imbox placement, registry logic, and machine-readable contracts. `@ouro.bot/work-protocol` is not yet on npm; see [docs/work-protocol.md](docs/work-protocol.md) to build and install it from this repository and for its wire contract.
 - `crates/ouro-work-protocol`: the Rust implementation of that contract, tested against the same schema and fixtures.
 - `apps/mail-worker`: the Cloudflare Worker `ouro-mail` on `mail.ouro.bot`. Its `email` handler takes each message Cloudflare Email Routing receives for `*@ouro.bot` and stores it encrypted in Cloudflare R2 (`ouro-mailroom`); its `fetch` handler serves mail control (native agent mailboxes, delegated source grants, R2 blob API, and Cloudflare Email Sending outbound delivery) and returns newly generated private keys exactly once.
 - `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated Vaultwarden account creation.
@@ -52,7 +52,7 @@ Ouro Work Substrate runs 100% on Cloudflare (Azure Container Apps, Postgres, ACR
 - Storage: Cloudflare R2 bucket `ouro-mailroom` stores encrypted mail records and the public registry (`registry/mailroom.json`), and `ouro-trips` backs trip-control.
 - Outbound mail: Cloudflare Email Sending (`SEND_EMAIL` binding, `POST /v1/outbound/send`) on DNS-verified `ouro.bot`.
 - Vault Control & Trip Control: Cloudflare Workers (`ouro-vault-control` and `ouro-trip-control`).
-- Deploys: changes on `main` deploy all three Cloudflare Workers via `.github/workflows/deploy-cloudflare.yml` (or manually with `wrangler`; see [Operations](docs/operations.md#cloudflare-mail-worker)).
+- Deploys: relevant changes on `main` deploy the five Cloudflare Workers via `.github/workflows/deploy-cloudflare.yml` (or manually with `wrangler`; see [Operations](docs/operations.md#cloudflare-mail-worker)).
 
 HEY forwarding/export, browser auth/MFA, human-controlled live mail sends, and autonomous sending remain explicit human-at-keyboard gates.
 

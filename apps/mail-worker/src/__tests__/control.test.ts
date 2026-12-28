@@ -76,7 +76,27 @@ describe("handleControlRequest", () => {
     expect(Object.keys(rotated.body.generatedPrivateKeys)).toHaveLength(1)
     expect(rotated.body.mailbox.keyId).not.toBe(ensured.body.mailbox.keyId)
     const none = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", rotateMailbox: null })
-    expect(none).toEqual({ status: 400, body: { ok: false, error: "at least one key rotation target is required" } })
+    expect(none).toEqual({ status: 400, body: { ok: false, error: "choose rotateMailbox or rotateSourceGrant" } })
+  })
+
+  it("never creates a missing mailbox or source grant while rotating", async () => {
+    const { call, options } = setup()
+    const missing = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "missing", rotateMailbox: true })
+    expect(missing).toMatchObject({ status: 400, body: { error: "mailbox for missing not found; ensure it before rotating keys" } })
+    expect((await options.registry.read()).registry.mailboxes).toEqual([])
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
+    const before = (await options.registry.read()).registry
+    const grant = await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", ownerEmail: "owner@example.test", rotateMailbox: true, rotateSourceGrant: true })
+    expect(grant).toMatchObject({ status: 400, body: { error: "source grant for ada not found; ensure it before rotating keys" } })
+    expect((await options.registry.read()).registry).toEqual(before)
+    expect((await call("POST", "/v1/mailboxes/rotate-keys", { agentId: "ada", rotateSourceGrant: true })).body.error).toContain("ownerEmail is required")
+  })
+
+  it("rotates a source grant named the way ensure accepted it", async () => {
+    const { call } = setup()
+    const named = { agentId: "ada", ownerEmail: "<Sam@example.test>", source: " " }
+    expect((await call("POST", "/v1/mailboxes/ensure", named)).body).toMatchObject({ addedSourceGrant: true, sourceGrant: { ownerEmail: "sam@example.test", source: "hey" } })
+    expect((await call("POST", "/v1/mailboxes/rotate-keys", { ...named, rotateSourceGrant: true })).body).toMatchObject({ ok: true, rotatedSourceGrant: true })
   })
 
   it("refuses requests without the admin token", async () => {
@@ -98,6 +118,8 @@ describe("handleControlRequest", () => {
       [{ agentId: "ada", ownerEmail: "nope" }, "ownerEmail must be a valid email address"],
       [{ agentId: "ada", source: "x".repeat(65) }, "source must be a string"],
       [{ agentId: "ada", sourceTag: 5 }, "sourceTag must be a string"],
+      [{ agentId: "ada", source: "gmail" }, "ownerEmail is required"],
+      [{ agentId: "ada", sourceTag: "work" }, "ownerEmail is required"],
     ]
     for (const [body, error] of cases) {
       const result = await call("POST", "/v1/mailboxes/ensure", body)
@@ -118,6 +140,10 @@ describe("handleControlRequest", () => {
 
   it("serves the mail sense its newest native mail, newest first, still sealed", async () => {
     const { call, blobs } = setup()
+    // A 200, because `ouro connect mail` reads here before it makes the mailbox.
+    expect(await call("GET", "/v1/mail/missing/messages")).toEqual({ status: 200, body: { ok: true, problem: "there is no mailbox for missing", messages: [], senderPolicies: [] } })
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "ada" })
+    expect((await call("GET", "/v1/mail/ada/messages")).body).not.toHaveProperty("problem")
     const sealed = { algorithm: "RSA-OAEP-SHA256+A256GCM", keyId: "k1", wrappedKey: "w", iv: "i", authTag: "t", ciphertext: "c" }
     const store = async (sortKey: string, kind: string, id: string, extra: Record<string, unknown> = {}) => {
       await blobs.put(`message-index/ada/${sortKey}__${kind}__imbox__~__${id}.json`, "{}")
@@ -217,6 +243,23 @@ describe("handleControlRequest", () => {
     expect((await decide("allow", " ")).body.error).toBe("reason must say who decided and why")
     expect((await decide("allow", "x", "bo@example.test (unverified)")).status).toBe(400)
     expect((await call("PUT", "/v1/mail/ada/senders/bo%40example.test", { action: "allow", reason: "x" }, "wrong")).status).toBe(401)
+  })
+
+  it("serves an agent whose id has capitals or underscores the mail filed under its address", async () => {
+    const { call, blobs } = setup()
+    await call("POST", "/v1/mailboxes/ensure", { agentId: "My_Agent" })
+    await blobs.put("message-index/my-agent/8000000000001__native__screener__~__mail_bo.json", "{}")
+    await blobs.put("messages/mail_bo.json", JSON.stringify({
+      id: "mail_bo", recipient: "my-agent@ouro.example.test", envelope: { mailFrom: "bo@example.test", rcptTo: [] },
+      rawSize: 42, privateEnvelope: { keyId: "k1" }, receivedAt: "2026-12-24T14:00:00.000Z",
+    }))
+    const letIn = await call("PUT", "/v1/mail/My_Agent/senders/bo@example.test", { action: "allow", reason: "Ari asked" })
+    expect(letIn.body).toMatchObject({ changed: true, policy: { agentId: "My_Agent", action: "allow" } })
+    const read = (await call("GET", "/v1/mail/My_Agent/messages")).body
+    expect(read).not.toHaveProperty("problem")
+    expect(read.messages).toHaveLength(1)
+    expect(read.senderPolicies).toEqual([letIn.body.policy])
+    expect((await call("GET", "/v1/mail/My_Agent/senders/bo@example.test/messages")).body.messages).toHaveLength(1)
   })
 
   it("starts the let-in list in a registry that has none", async () => {

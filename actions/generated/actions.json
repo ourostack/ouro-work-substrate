@@ -70,6 +70,12 @@
           "description": "The agent's native mailbox address, such as agent@ouro.bot.",
           "kind": "string"
         },
+        "sourceAlias": {
+          "label": "Forwarding address",
+          "description": "Forward the family member's mail to this address, not the agent's native mailbox.",
+          "optional": true,
+          "kind": "string"
+        },
         "generatedPrivateKeys": {
           "label": "New private keys",
           "description": "A JSON object of the new private keys, by key id. The service returns them once: store each value in the owning agent's vault before reporting setup complete.",
@@ -84,7 +90,7 @@
       "destructive": true,
       "label": "Rotate mail keys",
       "description": "Replace the mailbox's or the source grant's public keys with new ones.",
-      "agent": "Replace the mailbox's or source grant's keys; the old keys stop working for new mail.",
+      "agent": "Replace the mailbox's or source grant's keys; old keys stop working for new mail. Keep old private keys in the vault for mail already received.",
       "input": {
         "agentId": {
           "label": "Agent",
@@ -137,6 +143,27 @@
         "mailboxAddress": {
           "label": "Mailbox address",
           "description": "The agent's native mailbox address, such as agent@ouro.bot.",
+          "kind": "string"
+        },
+        "sourceAlias": {
+          "label": "Forwarding address",
+          "description": "Forward the family member's mail to this address, not the agent's native mailbox.",
+          "optional": true,
+          "kind": "string"
+        },
+        "rotatedMailbox": {
+          "label": "Mailbox rotated",
+          "description": "Whether the native mailbox key was replaced.",
+          "kind": "boolean"
+        },
+        "rotatedSourceGrant": {
+          "label": "Source grant rotated",
+          "description": "Whether the delegated source key was replaced.",
+          "kind": "boolean"
+        },
+        "keyRetention": {
+          "label": "Previous keys",
+          "description": "What to do with previous private keys.",
           "kind": "string"
         },
         "generatedPrivateKeys": {

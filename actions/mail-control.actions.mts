@@ -34,6 +34,12 @@ const mailboxAddress = field.string({
   description: "The agent's native mailbox address, such as agent@ouro.bot.",
 });
 
+const sourceAlias = field.string({
+  label: "Forwarding address",
+  description: "Forward the family member's mail to this address, not the agent's native mailbox.",
+  optional: true,
+});
+
 const generatedPrivateKeys = field.string({
   label: "New private keys",
   description: "A JSON object of the new private keys, by key id. The service returns them once: store each value in the owning agent's vault before reporting setup complete.",
@@ -63,7 +69,7 @@ export const ensureMailbox = defineAction({
   description: "Give the agent its mailbox, and any delegated mail, idempotently.",
   agent: "Set up the agent's mailbox and delegated mail; new keys come back once.",
   input: { agentId, ownerEmail, source, sourceTag },
-  output: { mailboxAddress, generatedPrivateKeys },
+  output: { mailboxAddress, sourceAlias, generatedPrivateKeys },
   cli: "mailbox ensure",
 });
 
@@ -73,7 +79,7 @@ export const rotateMailboxKeys = defineAction({
   destructive: true,
   label: "Rotate mail keys",
   description: "Replace the mailbox's or the source grant's public keys with new ones.",
-  agent: "Replace the mailbox's or source grant's keys; the old keys stop working for new mail.",
+  agent: "Replace the mailbox's or source grant's keys; old keys stop working for new mail. Keep old private keys in the vault for mail already received.",
   input: {
     agentId,
     ownerEmail,
@@ -83,7 +89,14 @@ export const rotateMailboxKeys = defineAction({
     rotateSourceGrant: field.boolean({ label: "Rotate source grant", description: "Replace the delegated source grant's keys.", optional: true }),
     reason: field.string({ label: "Reason", description: "Why the keys change, in a short line.", optional: true, maxLength: 256 }),
   },
-  output: { mailboxAddress, generatedPrivateKeys },
+  output: {
+    mailboxAddress,
+    sourceAlias,
+    rotatedMailbox: field.boolean({ label: "Mailbox rotated", description: "Whether the native mailbox key was replaced." }),
+    rotatedSourceGrant: field.boolean({ label: "Source grant rotated", description: "Whether the delegated source key was replaced." }),
+    keyRetention: field.string({ label: "Previous keys", description: "What to do with previous private keys." }),
+    generatedPrivateKeys,
+  },
   cli: "mailbox rotate-keys",
 });
 

@@ -57,7 +57,7 @@
     {
       "name": "rotate_mailbox_keys",
       "title": "Rotate mail keys",
-      "description": "Replace the mailbox's or source grant's keys; the old keys stop working for new mail.",
+      "description": "Replace the mailbox's or source grant's keys; old keys stop working for new mail. Keep old private keys in the vault for mail already received.",
       "inputSchema": {
         "type": "object",
         "properties": {

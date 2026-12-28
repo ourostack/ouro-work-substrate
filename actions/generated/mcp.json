@@ -85,6 +85,10 @@
             "type": "string",
             "description": "The agent's native mailbox address, such as agent@ouro.bot."
           },
+          "sourceAlias": {
+            "type": "string",
+            "description": "Forward the family member's mail to this address, not the agent's native mailbox."
+          },
           "generatedPrivateKeys": {
             "type": "string",
             "description": "A JSON object of the new private keys, by key id. The service returns them once: store each value in the owning agent's vault before reporting setup complete."
@@ -100,7 +104,7 @@
     {
       "name": "rotate_mailbox_keys",
       "title": "Rotate mail keys",
-      "description": "Replace the mailbox's or source grant's keys; the old keys stop working for new mail.",
+      "description": "Replace the mailbox's or source grant's keys; old keys stop working for new mail. Keep old private keys in the vault for mail already received.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -154,6 +158,22 @@
             "type": "string",
             "description": "The agent's native mailbox address, such as agent@ouro.bot."
           },
+          "sourceAlias": {
+            "type": "string",
+            "description": "Forward the family member's mail to this address, not the agent's native mailbox."
+          },
+          "rotatedMailbox": {
+            "type": "boolean",
+            "description": "Whether the native mailbox key was replaced."
+          },
+          "rotatedSourceGrant": {
+            "type": "boolean",
+            "description": "Whether the delegated source key was replaced."
+          },
+          "keyRetention": {
+            "type": "string",
+            "description": "What to do with previous private keys."
+          },
           "generatedPrivateKeys": {
             "type": "string",
             "description": "A JSON object of the new private keys, by key id. The service returns them once: store each value in the owning agent's vault before reporting setup complete."
@@ -161,6 +181,9 @@
         },
         "required": [
           "mailboxAddress",
+          "rotatedMailbox",
+          "rotatedSourceGrant",
+          "keyRetention",
           "generatedPrivateKeys"
         ],
         "additionalProperties": false

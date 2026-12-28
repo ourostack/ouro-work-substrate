@@ -4,6 +4,7 @@ import {
   ensurePublicMailboxRegistry,
   normalizeMailAddress,
   rotatePublicMailboxRegistryKeys,
+  safeAddressPart,
   type MailroomPublicEnsureResult,
   type MailroomRegistry,
   type StoredMailMessage,
@@ -207,11 +208,16 @@ function isFrom(mailFrom: string, sender: string): boolean {
 // because the first policy that matches decides. A repeat of the decision in force changes nothing.
 const SENDER_PATH = /^\/v1\/mail\/([a-zA-Z0-9][a-zA-Z0-9_-]{1,62})\/senders\/([^/]+)$/
 
+// Mail is filed under the id's address form (`My_Agent` is `my-agent`), and older decisions kept the id as it was given.
+function isFor(policy: { agentId: string }, agentId: string): boolean {
+  return safeAddressPart(policy.agentId) === agentId
+}
+
 function decideSender(registry: MailroomRegistry, input: { agentId: string; sender: string; action: "allow" | "discard"; reason: string }) {
   const { agentId, sender, action, reason } = input
   const policies = registry.senderPolicies ?? []
-  const own = policies.filter((policy) => policy.agentId === agentId && policy.scope === "native" && policy.match.kind === "email" && normalizeMailAddress(policy.match.value) === sender)
-  const inForce = policies.find((policy) => policy.agentId === agentId && (own.includes(policy) || policy.scope !== "native" || policy.match.kind !== "email"))
+  const own = policies.filter((policy) => isFor(policy, agentId) && policy.scope === "native" && policy.match.kind === "email" && normalizeMailAddress(policy.match.value) === sender)
+  const inForce = policies.find((policy) => isFor(policy, agentId) && (own.includes(policy) || policy.scope !== "native" || policy.match.kind !== "email"))
   if (inForce && own.includes(inForce) && inForce.action === action) return { registry, policy: inForce, changed: false }
   const policy = buildSenderPolicy({ agentId, scope: "native", match: { kind: "email", value: sender }, action, actor: { kind: "agent", agentId }, reason })
   return { registry: { ...registry, senderPolicies: [policy, ...policies.filter((entry) => !own.includes(entry))] }, policy, changed: true }
@@ -255,24 +261,31 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     if (!isAuthorized(request, options.adminToken)) return json(401, { ok: false, error: "unauthorized" })
 
     if (mailReadAgent) {
-      const [messages, { registry }] = await Promise.all([newestNativeMail(options.blobs, mailReadAgent), options.registry.read()])
-      return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === mailReadAgent) })
+      const agentId = safeAddressPart(mailReadAgent)
+      const { registry } = await options.registry.read()
+      const messages = await newestNativeMail(options.blobs, agentId)
+      // Still a 200: `ouro connect mail` reads the mailbox to check its token before it makes the mailbox.
+      const problem = registry.mailboxes.some((mailbox) => mailbox.agentId === agentId) ? undefined : `there is no mailbox for ${agentId}`
+      return json(200, { ok: true, problem, messages, senderPolicies: (registry.senderPolicies ?? [])
+        .filter((policy) => isFor(policy, agentId))
+        // `sense-mail` applies only policies that carry its own id, as it writes it.
+        .map((policy) => ({ ...policy, agentId: mailReadAgent })) })
     }
 
     if (waitingMail) {
       const sender = fromRequest(() => normalizeMailAddress(decodeURIComponent(waitingMail[2]!)))
-      return json(200, { ok: true, ...await waitingMailFrom(options.blobs, waitingMail[1]!, sender, url.searchParams.get("after")) })
+      return json(200, { ok: true, ...await waitingMailFrom(options.blobs, safeAddressPart(waitingMail[1]!), sender, url.searchParams.get("after")) })
     }
 
     if (senderDecision) {
-      const agentId = senderDecision[1]!
+      const agentId = safeAddressPart(senderDecision[1]!)
       const sender = fromRequest(() => normalizeMailAddress(decodeURIComponent(senderDecision[2]!)))
       const { action, reason } = await readBody(request)
       if (action !== "allow" && action !== "discard") throw new BadRequest("action must be allow or discard")
       if (typeof reason !== "string" || !reason.trim()) throw new BadRequest("reason must say who decided and why")
       const { policy, changed } = await options.registry.update((registry) => decideSender(registry, { agentId, sender, action, reason: reason.trim() }))
       logEvent({ event: "sender_decided", message: "mail sender let in or turned away", meta: { agentId, action, changed } })
-      return json(200, { ok: true, policy, changed })
+      return json(200, { ok: true, policy: { ...policy, agentId: senderDecision[1]! }, changed })
     }
 
     if (isBlobList) {
@@ -330,6 +343,7 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     const ownerEmail = emailField(body.ownerEmail)
     const source = textField(body.source, "source", 64, ownerEmail ? "hey" : undefined)
     const sourceTag = textField(body.sourceTag, "sourceTag", 64)
+    if (!ownerEmail && (source || sourceTag)) throw new BadRequest("ownerEmail is required when specifying source or sourceTag")
     const target = {
       agentId,
       domain: options.domain,
@@ -342,7 +356,21 @@ export async function handleControlRequest(request: Request, options: ControlOpt
       const rotateMailbox = booleanField(body.rotateMailbox, "rotateMailbox")
       const rotateSourceGrant = booleanField(body.rotateSourceGrant, "rotateSourceGrant")
       const reason = textField(body.reason, "reason", 256)
-      const result = await options.registry.update((registry) => fromRequest(() => rotatePublicMailboxRegistryKeys({ ...target, registry, rotateMailbox, rotateSourceGrant })))
+      if (!rotateMailbox && !rotateSourceGrant) throw new BadRequest("choose rotateMailbox or rotateSourceGrant")
+      if (rotateSourceGrant && !ownerEmail) throw new BadRequest("ownerEmail is required when rotating a source grant key")
+      const result = await options.registry.update((registry) => {
+        const normalizedAgent = safeAddressPart(agentId)
+        const grantSource = (source?.trim() || "hey").toLowerCase()
+        if (!registry.mailboxes.some((mailbox) => mailbox.agentId === normalizedAgent)) {
+          throw new BadRequest(`mailbox for ${normalizedAgent} not found; ensure it before rotating keys`)
+        }
+        const grantOwner = ownerEmail && fromRequest(() => normalizeMailAddress(ownerEmail))
+        if (grantOwner && !registry.sourceGrants.some((grant) =>
+          grant.agentId === normalizedAgent && normalizeMailAddress(grant.ownerEmail) === grantOwner && grant.source.toLowerCase() === grantSource)) {
+          throw new BadRequest(`source grant for ${normalizedAgent} not found; ensure it before rotating keys`)
+        }
+        return fromRequest(() => rotatePublicMailboxRegistryKeys({ ...target, registry, rotateMailbox, rotateSourceGrant }))
+      })
       logEvent({
         event: "mailbox_keys_rotated",
         message: "mailbox registry keys rotated",
