@@ -1,4 +1,4 @@
-// The board and GitHub: starting the workflow whose agent answers ideas, and knowing that workflow when it calls.
+// The board and GitHub: starting the workflow whose agent answers ideas, knowing that workflow when it calls, and the issues a yes becomes.
 // The App is "Ouro Idea Boards". The workflow's file and branch are fixed here, because its token could start any other.
 import { createSign, createVerify, createPublicKey, type webcrypto } from "node:crypto"
 import { BoardError } from "./board"
@@ -11,6 +11,10 @@ const REPO = "ourostack/ouro-work-substrate"
 const REPO_ID = "1217624991"
 const WORKFLOW = "decide-ideas.yml"
 const ISSUER = "https://token.actions.githubusercontent.com"
+/** Who the issues are opened by. */
+const LOGIN = "ouro-idea-boards[bot]"
+/** The most issues GitHub lists at once. */
+const LISTED = 100
 const AUDIENCE = "https://ideas.ouro.bot"
 /** GitHub's clock and ours can differ this much. */
 const SKEW_S = 60
@@ -21,25 +25,84 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 
 const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url")
 
-/** Thrown with a status only: a reply of GitHub's could hold anything. */
-async function github(fetcher: Fetch, path: string, token: string, body: unknown): Promise<Response> {
+/** Holds a status only: a reply of GitHub's could hold anything. */
+class GitHubError extends Error {
+  constructor(readonly status: number) {
+    super(`GitHub answered ${status}`)
+  }
+}
+
+async function github(fetcher: Fetch, method: string, path: string, token: string, body?: unknown): Promise<Response> {
   const response = await fetcher(`${API}${path}`, {
-    method: "POST",
+    method,
     headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "ouro-idea-board" },
-    body: JSON.stringify(body),
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
-  if (!response.ok) throw new Error(`GitHub answered ${response.status}`)
+  if (!response.ok) throw new GitHubError(response.status)
   return response
+}
+
+/** A token for the App that reaches one repository and does one kind of thing there. It lasts an hour. */
+async function narrowed(privateKey: string, now: number, fetcher: Fetch, to: Record<string, unknown>): Promise<string> {
+  const seconds = Math.floor(now / 1000)
+  const claims = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iss: APP_ID, iat: seconds - SKEW_S, exp: seconds + 9 * SKEW_S })}`
+  const jwt = `${claims}.${createSign("RSA-SHA256").update(claims).sign(privateKey, "base64url")}`
+  const { token } = await (await github(fetcher, "POST", `/app/installations/${INSTALLATION}/access_tokens`, jwt, to)).json() as { token: string }
+  return token
 }
 
 /** Starts one run of the workflow that answers ideas. It's told nothing: its page is public, and it asks the board for what's waiting. */
 export async function startDeciding(privateKey: string, now: number, fetcher: Fetch): Promise<void> {
-  const seconds = Math.floor(now / 1000)
-  const claims = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iss: APP_ID, iat: seconds - SKEW_S, exp: seconds + 9 * SKEW_S })}`
-  const jwt = `${claims}.${createSign("RSA-SHA256").update(claims).sign(privateKey, "base64url")}`
-  const narrowed = await github(fetcher, `/app/installations/${INSTALLATION}/access_tokens`, jwt, { repository_ids: [Number(REPO_ID)], permissions: { actions: "write" } })
-  const { token } = await narrowed.json() as { token: string }
-  await github(fetcher, `/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, token, { ref: "main" })
+  const token = await narrowed(privateKey, now, fetcher, { repository_ids: [Number(REPO_ID)], permissions: { actions: "write" } })
+  await github(fetcher, "POST", `/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, token, { ref: "main" })
+}
+
+export interface Issue {
+  number: number
+  open: boolean
+  assigned: boolean
+  body: string
+}
+
+/** The issues our App opened in one app's repository. */
+export interface Issues {
+  open(title: string, body: string): Promise<number>
+  /** The one whose body holds `marker`, among those touched since. */
+  find(marker: string, since: number): Promise<number | null>
+  /** Null when it's been deleted or moved away. */
+  read(number: number): Promise<Issue | null>
+  change(number: number, to: Record<string, unknown>): Promise<void>
+  changedSince(since: number): Promise<Issue[]>
+}
+
+export async function issuesIn(repo: string, privateKey: string, now: number, fetcher: Fetch): Promise<Issues> {
+  const token = await narrowed(privateKey, now, fetcher, { repositories: [repo.split("/")[1]], permissions: { issues: "write" } })
+  const at = `/repos/${repo}/issues`
+  const asIssue = (found: { number: number; state: string; assignees: unknown[]; body: string | null }): Issue =>
+    ({ number: found.number, open: found.state === "open", assigned: found.assignees.length > 0, body: found.body ?? "" })
+  const changedSince = async (since: number) => {
+    const all: Issue[] = []
+    for (let page = 1; ; page++) {
+      const query = new URLSearchParams({ state: "all", creator: LOGIN, since: new Date(since).toISOString(), sort: "created", direction: "asc", per_page: `${LISTED}`, page: `${page}` })
+      const found = await (await github(fetcher, "GET", `${at}?${query}`, token)).json() as Parameters<typeof asIssue>[0][]
+      all.push(...found.map(asIssue))
+      if (found.length < LISTED) return all
+    }
+  }
+  return {
+    changedSince,
+    open: async (title, body) => (await (await github(fetcher, "POST", at, token, { title, body })).json() as { number: number }).number,
+    find: async (marker, since) => (await changedSince(since)).find(({ body }) => body.includes(marker))?.number ?? null,
+    read: async (number) => {
+      try {
+        return asIssue(await (await github(fetcher, "GET", `${at}/${number}`, token)).json() as Parameters<typeof asIssue>[0])
+      } catch (error) {
+        if (error instanceof GitHubError && (error.status === 404 || error.status === 410)) return null
+        throw error
+      }
+    },
+    change: async (number, to) => { await github(fetcher, "PATCH", `${at}/${number}`, token, to) },
+  }
 }
 
 let keys: { found: (webcrypto.JsonWebKey & { kid: string })[]; at: number } = { found: [], at: -Infinity }

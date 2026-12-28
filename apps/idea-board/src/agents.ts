@@ -38,7 +38,8 @@ const LETTER = String.raw`[\p{L}\p{N}\p{M}]`
 const WORDS = new RegExp(`(?=${LETTER})${UNSPACED}|(?:(?!${UNSPACED})${LETTER})+`, "gu")
 const wordsOf = (said: string) => said.toLowerCase().match(WORDS) ?? []
 
-function quotes(text: string, theirs: string): boolean {
+/** Whether `text` repeats a run of somebody's words. */
+export function quotes(text: string, theirs: string): boolean {
   const said = ` ${wordsOf(text).join(" ")} `
   const typed = wordsOf(theirs)
   const run = Math.min(QUOTE, Math.max(SHORT_QUOTE, typed.length))

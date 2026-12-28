@@ -3,8 +3,9 @@
 import { createHash, timingSafeEqual } from "node:crypto"
 import { answer, MAX_LINE } from "./agents"
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
-import { BOARDS, READ_BY } from "./boards"
-import { checkWorkflow, startDeciding, type Fetch } from "./github"
+import { BOARDS, READ_BY, type BoardConfig } from "./boards"
+import { checkWorkflow, issuesIn, startDeciding, type Fetch } from "./github"
+import { keepIssues } from "./issues"
 import { logEvent } from "./log"
 import { askModel } from "./model"
 import { BadForm, read, type AiLike } from "./reader"
@@ -176,7 +177,7 @@ export class BoardHandler {
   /** `appKey` is the GitHub App's private key. */
   constructor(
     private readonly state: DurableObjectStateLike, private readonly ai: AiLike, private readonly appKey?: string,
-    private readonly now: () => number = Date.now, private readonly fetcher: Fetch = fetch,
+    private readonly now: () => number = Date.now, private readonly fetcher: Fetch = fetch, private readonly boards: Record<string, BoardConfig> = BOARDS,
   ) {
     this.board = new Board(state.storage.sql, now)
   }
@@ -198,8 +199,23 @@ export class BoardHandler {
         logEvent({ level: "warn", component: "idea-board", event: "not_read", message: "an idea couldn't be read yet", meta: { reason: badForm ? error.message : String(error).match(/\b\d{4}\b/)?.[0] ?? "unknown" } })
       }
     }
+    this.board.goAhead()
     await this.callAgents()
+    const repo = this.buildsIn()
+    if (repo !== null) {
+      await keepIssues(this.board, async () => {
+        if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
+        return issuesIn(repo, this.appKey, this.now(), this.fetcher)
+      }, this.now)
+    }
     await this.wake()
+  }
+
+  /** The repository a yes becomes an issue in, or null when this board doesn't build. */
+  private buildsIn(): string | null {
+    const { app } = this.board
+    const config = app === null ? undefined : this.boards[app]
+    return config?.builds ? config.repo : null
   }
 
   /** Starts the workflow when something nobody has is waiting. Each run takes whatever's waiting, so a few are enough. */
@@ -221,7 +237,7 @@ export class BoardHandler {
   }
 
   private async wake(): Promise<void> {
-    const due = [this.board.readAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
+    const due = [this.board.readAt(), this.board.goAheadAt(), this.buildsIn() === null ? null : this.board.issuesAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
     if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 
@@ -231,6 +247,7 @@ export class BoardHandler {
     const agent = who === "agents"
     const [app, ...rest] = (agent ? path.slice(1) : path) as [string, ...string[]]
     try {
+      this.board.app = app
       const response = agent ? await this.agent(request, rest) : await this.handle(request, url, app, rest)
       if (request.method !== "GET") await this.wake()
       logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, ...(agent ? { agent } : {}), method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
