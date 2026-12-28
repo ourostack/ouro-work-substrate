@@ -200,6 +200,8 @@ export class Board {
     sql.exec("CREATE INDEX IF NOT EXISTS parts_whole ON parts (whole)")
     // What our agents were given, wrote and looked at.
     sql.exec("CREATE TABLE IF NOT EXISTS given (idea TEXT PRIMARY KEY, what TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
+    // What a run was last started for, and when another may be.
+    sql.exec("CREATE TABLE IF NOT EXISTS called (idea TEXT PRIMARY KEY, what TEXT NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS jobs (idea TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
@@ -459,6 +461,18 @@ export class Board {
     if (!next) return null
     this.sql.exec("INSERT OR REPLACE INTO given (idea, what, at) VALUES (?, ?, ?)", next.id, `${next.for} ${next.round}`, this.now())
     return next
+  }
+
+  /** What needs an agent, and when each may next have a run started for it: not while an agent has it, or a run is on its way. */
+  toCall(): (Waiting & { at: number })[] {
+    const busy = new Map(([...this.sql.exec("SELECT idea, what, MAX(until) AS until FROM (SELECT idea, what, at + ? AS until FROM given UNION ALL SELECT idea, what, until FROM called) GROUP BY idea, what", GIVEN_MS)] as { idea: string; what: string; until: number }[])
+      .map(({ idea, what, until }) => [`${idea} ${what}`, until]))
+    return this.waitingList().filter((one) => one.for !== "owner").map((one) => ({ ...one, at: busy.get(`${one.id} ${one.for} ${one.round}`) ?? one.since }))
+  }
+
+  /** A run was started for this one, or refused. Nothing more is started for it before `until`. */
+  called(one: Waiting, until: number): void {
+    this.sql.exec("INSERT OR REPLACE INTO called (idea, what, until) VALUES (?, ?, ?)", one.id, `${one.for} ${one.round}`, until)
   }
 
   /** The ideas one might be the same as, newest first. */
@@ -735,7 +749,7 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    for (const table of ["shown", "forms", "jobs", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["shown", "forms", "jobs", "given", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.readSoon(id)
   }
 
@@ -746,7 +760,7 @@ export class Board {
 
   private remove(row: Row): void {
     const { id } = row
-    for (const table of ["photos", "to_read", "forms", "given"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["photos", "to_read", "forms", "given", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
     if (row.joined_to === null) {
       const onBoard = this.visible(row, null)
