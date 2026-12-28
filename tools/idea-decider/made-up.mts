@@ -25,19 +25,19 @@ export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
     id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, job: null,
   }))
   const beside: { id: string; words: string; state: string }[] = []
-  let at = 0
+  let next: Waiting | null = null
   let since = now()
   return async (method, path, body) => {
-    const next = waiting[at] ?? null
     const reply = (value: unknown) => ({ status: 200, json: async () => value, bytes: async () => new Uint8Array(await readFile(PICTURE)) })
     if (method === "GET") return reply({ boards: [{ app: "poopalz", owner: "Ari", repo: "ourostack/poopalz" }] })
     if (path.endsWith("/next")) {
       since = now()
+      // One that can't be answered isn't given out again, so the rest get their turn.
+      next = waiting.shift() ?? null
       return reply({ next, beside })
     }
     log(`${JSON.stringify(next!.form![0]!.said)} (${Math.round((now() - since) / 1000)}s)\n${JSON.stringify(body, null, 2)}\n`)
     if (next!.for === "answer" && next!.form![0]!.board !== null) beside.push({ id: next!.id, words: next!.form![0]!.board, state: (body as { say: string }).say })
-    at++
     return reply({ done: true })
   }
 }
