@@ -88,7 +88,7 @@ describe("sending an idea", () => {
     const { send, page, unseen, see, answer, call } = service()
     const sent = { id: BRICK, words: "a brick, says Ann of 1 Elm St", state: "sent", answer: null, line: null, drawing: null, spot: null, unseen: false, canChange: true, update: false }
     expect(await send("ann", "brick", "  a brick, says Ann of 1 Elm St ", PHOTO)).toEqual(sent)
-    expect(await page("ann")).toEqual({ open: true, readBy: ["Cloudflare", "GitHub"], yours: [sent], others: [], more: false, new: null })
+    expect(await page("ann")).toEqual({ open: true, readBy: ["Cloudflare"], yours: [sent], others: [], more: false, new: null })
     expect((await page("bob")).others).toEqual([])
     expect((await call("PUT", `/ideas/${BRICK}/want`, "bob", { wanted: true })).status).toBe(404)
 
@@ -1122,7 +1122,7 @@ describe("the workflow that answers ideas", () => {
     const asked: [string, Record<string, unknown>][] = []
     let reply: () => unknown = () => new Response("data: [DONE]\n\n").body
     env.AI = { run: async (...given) => { asked.push(given); return reply() } }
-    const model = "@cf/qwen/qwen3.8-27b"
+    const model = "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
     const ask = (body: Record<string, unknown> = {}) => us("POST", "/../model/chat/completions", { model, messages: ["a brick"], ...body }, jobToken(now()))
 
     const streamed = await ask({ stream: true })

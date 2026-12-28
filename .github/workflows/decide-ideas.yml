@@ -9,10 +9,8 @@ on:
         description: Which model answers. Nothing here comes from a person's idea.
         type: choice
         options:
-          - mai-code-2
           - "@cf/deepseek-ai/deepseek-v4.1-flash-1214"
           - "@cf/thinkingmachines/inkling-2-small"
-          - "@cf/qwen/qwen3.8-27b"
       made_up:
         description: Answer made-up ideas and show the answers here, leaving every board alone.
         type: boolean
@@ -22,7 +20,6 @@ permissions: {}
 jobs:
   decide:
     runs-on: ubuntu-latest
-    environment: idea-decider
     timeout-minutes: 60
     permissions:
       contents: read
@@ -55,5 +52,4 @@ jobs:
           COPILOT_BIN: /srv/copilot/node_modules/.bin/copilot
           MADE_UP: ${{ inputs.made_up }}
           DECIDER_MODEL: ${{ inputs.model }}
-          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
         run: node tools/idea-decider/main.mts

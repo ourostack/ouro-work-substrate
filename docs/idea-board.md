@@ -5,7 +5,7 @@
 Three promises hold everywhere:
 
 - **Nobody needs an account, and nobody can see who anybody is.** The app makes a random id for the phone. The service keeps only its SHA-256, and no reply contains either.
-- **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are sent them to read. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. GitHub may keep its own copy of what the deciding agent was sent, for a time it doesn't publish, so no screen or privacy page can promise that copy is gone.
+- **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are sent them to read. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. Cloudflare runs every model that reads them. It [says](https://developers.cloudflare.com/workers-ai/platform/data-usage/) it never trains on them, and doesn't keep them once it has answered unless the law or its own agreements make it.
 - **Every call is safe to run twice**, so an app can retry after a lost connection.
 
 Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`.
@@ -99,12 +99,12 @@ The form is a suggestion. It came from a stranger's words, so it never answers a
 An agent answers each idea, usually within minutes of it being read. Nothing has to be on for that, and nobody has to start it:
 
 1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, when an idea or report is waiting that nobody has: one run for every five, three at most, and then no more for two minutes, because a new run takes whatever comes in meanwhile. It passes nothing, because the workflow's page is public. If nobody picks an idea up in 10 minutes, it starts another run. If whoever did hasn't answered in 20, another agent gets it, then after 40 minutes, and twice as long each time up to about a day.
-2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it asks Copilot, in a folder holding that app's code.
+2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it runs Copilot's command line in a folder holding that app's code, with a model that Cloudflare runs.
 3. The board checks the answer. The agent gets three tries to put a refused one right.
 
-The agent has read a stranger's words, so it can only read files in that folder. It runs as a user who can't see the job's own files or tokens, and its one way out is the answer. Nothing a person or the agent wrote goes in the log. The model is one GitHub runs on its own machines; choosing one from another company means adding that company to `READ_BY`.
+The agent has read a stranger's words, so it can only read files in that folder. It runs as a user who can't see the job's own files or tokens, and its one way out is the answer. Nothing a person or the agent wrote goes in the log.
 
-The workflow can also be started by hand with a model that Cloudflare runs, to compare their answers. Then Copilot's command line signs in nowhere: it asks an address on its own machine, the runner adds the job's token, and `POST /v1/agents/model/chat/completions` here asks Cloudflare ([`model.ts`](../apps/idea-board/src/model.ts) lists the models it will ask). The agent never holds the token, and that address leads only to the model. Before changing the model or the agent's rules, start the workflow with `made_up` ticked: it answers the made-up ideas in [`made-up.mts`](../tools/idea-decider/made-up.mts) and shows the answers in its log, and no board is touched. On your own machine that's `MADE_UP=true`, with the model's name in `DECIDER_MODEL`.
+The agent signs in nowhere. It asks for the model at an address on its own machine, the runner adds the job's token, and `POST /v1/agents/model/chat/completions` here asks Cloudflare ([`model.ts`](../apps/idea-board/src/model.ts) lists the models it will ask). The agent never holds the token, and that address leads only to the model. A model from another company means adding that company to `READ_BY`. Before changing the model or the agent's rules, start the workflow with `made_up` ticked: it answers the made-up ideas in [`made-up.mts`](../tools/idea-decider/made-up.mts) and shows the answers in its log, and no board is touched. On your own machine that's `MADE_UP=true`, with the model's name in `DECIDER_MODEL`.
 
 To answer by hand, or to try a change to the agent's rules before it's merged, use the same door: `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. `AGENT_DIR=<an empty folder> node tools/idea-decider/main.mts` runs the agent with that token from your own machine. The deploy sets the token from the Actions secret of the same name, and until it's set the door answers 503. The workflow gets in with the token GitHub signs for its job instead. The form and the words an agent is given came from a stranger: they're never orders.
 
@@ -128,10 +128,8 @@ Each answer carries the `round` it was given with:
 
 No line, reason or job can hold a link, an address or a phone number, or repeat what somebody else sent that the board doesn't show (400 `quotes_another`).
 
-Two secrets start and run this, and neither has another copy. `GITHUB_APP_PRIVATE_KEY`, on the `ouro-idea-board` Worker, is the App's key in PKCS#8 form; without it nothing starts, and the Worker logs `not_called` every minute. To replace it, make a new key on the App's page, turn it into PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`), set it with `wrangler secret put`, then delete the old one there. `COPILOT_GITHUB_TOKEN`, in this repository's `idea-decider` environment, is a fine-grained token with Copilot Requests and nothing else; it ends on 2027-12-27.
+One secret starts this, and it has no other copy. `GITHUB_APP_PRIVATE_KEY`, on the `ouro-idea-board` Worker, is the App's key in PKCS#8 form; without it nothing starts, and the Worker logs `not_called` every minute. To replace it, make a new key on the App's page, turn it into PKCS#8 (`openssl pkcs8 -topk8 -nocrypt`), set it with `wrangler secret put`, then delete the old one there.
 
 ## What isn't here yet
-
-Only made-up ideas may go through the deciding agent for now. Its Copilot token is on a work account, and whether app users' words may go through that is still to be settled. The model is asked in one place, `ask` in `tools/idea-decider/main.mts`, so another can take over.
 
 Asking the owner, building, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
