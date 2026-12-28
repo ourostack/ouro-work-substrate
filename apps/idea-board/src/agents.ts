@@ -5,8 +5,9 @@ export const MAX_LINE = 160
 export const MAX_REASON = 300
 const MAX_TITLE = 120
 const MAX_JOB = 4000
-/** This many of somebody's words in a row, in a job anybody can read, is quoting them. */
+/** This many of somebody's words in a row, in a job anybody can read, is quoting them. So is the whole of a shorter idea, down to four words. */
 const QUOTE = 6
+const SHORT_QUOTE = 4
 const CONTACT = /https?:|www\.|@|\d[\d\s().-]{5,}\d/iu
 
 function refuse(code: string, error: string): never {
@@ -31,7 +32,9 @@ function flag(value: unknown, name: string): boolean {
   return value
 }
 
-const wordsOf = (said: string) => said.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+/** Where a language is written without spaces, each character counts as a word. */
+const wordsOf = (said: string) =>
+  said.toLowerCase().match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]|[\p{L}\p{N}\p{M}]+/gu) ?? []
 
 function parseJob(value: unknown, theirs: string): Job {
   const { title, body } = Object(value) as Record<string, unknown>
@@ -39,8 +42,9 @@ function parseJob(value: unknown, theirs: string): Job {
   if (CONTACT.test(`${job.title} ${job.body}`)) refuse("bad_job", "the job is public, so it can't hold a link, an address or a phone number")
   const said = ` ${wordsOf(`${job.title} ${job.body}`).join(" ")} `
   const typed = wordsOf(theirs)
-  for (let i = 0; i + QUOTE <= typed.length; i++) {
-    if (said.includes(` ${typed.slice(i, i + QUOTE).join(" ")} `)) refuse("quotes_them", "the job is public, so say it in your own words and not theirs")
+  const run = Math.min(QUOTE, Math.max(SHORT_QUOTE, typed.length))
+  for (let i = 0; i + run <= typed.length; i++) {
+    if (said.includes(` ${typed.slice(i, i + run).join(" ")} `)) refuse("quotes_them", "the job is public, so say it in your own words and not theirs")
   }
   return job
 }
@@ -71,6 +75,9 @@ export function answer(board: Board, id: string, body: Record<string, unknown>):
       : refuse("bad_say", "a report is answered with stays or kept")
     return board.settle(id, round, given)
   }
-  if (say === "same") return typeof body.as === "string" ? board.join(id, round, body.as) : refuse("bad_as", "as must be the id of the idea it's the same as")
-  return board.answer(id, round, parseAnswer(body, board.typed(id)))
+  if (body.for !== undefined && body.for !== "answer" && body.for !== "owner") refuse("bad_for", "for must be answer, owner or report")
+  const from = body.for === "owner" ? "deciding" : "sent"
+  if (say === "deciding" && from === "deciding") refuse("bad_say", "it's already with the owner")
+  if (say === "same") return typeof body.as === "string" ? board.join(id, round, body.as, from) : refuse("bad_as", "as must be the id of the idea it's the same as")
+  return board.answer(id, round, parseAnswer(body, board.typed(id)), from)
 }

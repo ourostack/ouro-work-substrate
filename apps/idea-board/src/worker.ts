@@ -229,6 +229,8 @@ export class BoardHandler {
     const { board } = this
     const address = (picture: string) => `${url.origin}/v1/boards/${app}/pictures/${picture}.png`
     const done = () => Response.json({ ok: true })
+    // One that fails half way leaves nothing changed.
+    const write = (change: () => void) => this.state.storage.transactionSync(change)
     const page = (find: string) => Response.json({ open: true, readBy: READ_BY, ...board.page(viewer, find, address) })
     const back = (idea: string) => Response.json(board.one(idea, viewer, address))
 
@@ -244,11 +246,11 @@ export class BoardHandler {
       if (what === "POST ideas") {
         const body = await readJson(request)
         const id = parseId(body.id)
-        board.send(id, person(), parseWords(body), parsePhoto(body))
+        write(() => board.send(id, person(), parseWords(body), parsePhoto(body)))
         return back(id)
       }
       if (what === "DELETE ideas") {
-        board.forget(person())
+        write(() => board.forget(person()))
         return done()
       }
       if (what === "POST find") {
@@ -266,13 +268,15 @@ export class BoardHandler {
     const id = parseId(rest[1])
     switch (what) {
       case "POST ideas/yes":
-        board.confirm(id, person())
+        write(() => board.confirm(id, person()))
         return back(id)
-      case "PUT ideas/words":
-        board.changeWords(id, person(), parseWords(await readJson(request)))
+      case "PUT ideas/words": {
+        const words = parseWords(await readJson(request))
+        write(() => board.changeWords(id, person(), words))
         return back(id)
+      }
       case "DELETE ideas":
-        board.takeBack(id, person())
+        write(() => board.takeBack(id, person()))
         return done()
       case "PUT ideas/want": {
         const { wanted } = await readJson(request)
@@ -282,7 +286,7 @@ export class BoardHandler {
         return back(id)
       }
       case "POST ideas/report":
-        board.report(id, person())
+        write(() => board.report(id, person()))
         return done()
       default:
         throw new BoardError(404, "not_found", "nothing there")

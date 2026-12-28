@@ -108,11 +108,11 @@ An agent answers each idea once it's been read. The door is `/v1/agents/boards`,
 
 Each answer carries the `round` it was given with:
 
-- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words. It'll be public, so it's refused when it repeats six of the person's words in a row.
+- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words. It'll be public, so it's refused when it repeats six of the person's words in a row, or the whole of an idea of four or five words. In a language written without spaces, each character counts as a word. A program can't tell a name in two or three words, so leave those out yourself.
 - `{"say": "no", "reason"}`, with up to 300 characters.
 - `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
-- `{"say": "same", "as": "<id>"}` joins it to another.
-- `{"say": "deciding", "job"}` leaves it to the owner. The owner's own answer is sent the same way later.
+- `{"say": "same", "as": "<id>"}` joins it to another. 409 `not_there` means that other one has gone since, so answer this one again.
+- `{"say": "deciding", "job"}` leaves it to the owner. From then on only the owner's answer counts: a `yes`, `no`, `kept` or `same` with `"for": "owner"`.
 - For a report (`"for": "report"`), `{"for": "report", "say": "stays"}`, or `kept` as above, which takes it off the board for everybody.
 
 No line, reason or job can hold a link, an address or a phone number.

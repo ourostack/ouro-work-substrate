@@ -22,7 +22,7 @@ export type State = "sent" | "asked" | "deciding" | "kept" | "no" | "idea" | "bu
 const CAN_CHANGE: readonly State[] = ["sent", "asked", "deciding"]
 const ANSWERED: readonly State[] = ["idea", "building", "in"]
 /** The order an idea goes through, so a late "seen" never takes somebody back to an earlier one. */
-const ORDER: readonly State[] = ["sent", "deciding", "asked", "kept", "idea", "building", "in", "no"]
+const ORDER: readonly State[] = ["sent", "deciding", "asked", "idea", "building", "in", "no", "kept"]
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
 /** How many forms that break a rule it takes before the idea goes on without one. */
@@ -206,6 +206,9 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS stopped (person TEXT PRIMARY KEY) WITHOUT ROWID")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
     sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
+    // An idea sent before this board could read is read now.
+    sql.exec(`INSERT OR IGNORE INTO to_read (idea, tries, bad, next_at) SELECT id, 0, 0, sent_at FROM ideas
+      WHERE state = 'sent' AND joined_to IS NULL AND id NOT IN (SELECT idea FROM forms)`)
   }
 
   // What an app does
@@ -399,9 +402,10 @@ export class Board {
   }
 
   // What happens to an idea. `round` is the one that was read, so an answer to words since changed does nothing.
+  // `from` is who it was with: once it's with the owner, only the owner's answer counts.
 
-  answer(id: string, round: number, answer: Answer): boolean {
-    const row = this.waiting(id, round)
+  answer(id: string, round: number, answer: Answer, from: "sent" | "deciding" = "sent"): boolean {
+    const row = this.waiting(id, round, from)
     if (!row) return false
     if (answer.say === "yes") {
       if (answer.words !== null && !isCutOf(answer.words, row.words!)) {
@@ -459,8 +463,10 @@ export class Board {
 
   /** The ideas one might be the same as, newest first. */
   beside(id: string): { id: string; words: string; state: State }[] {
-    return this.rows("id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE)
-      .map((row) => ({ id: row.id, words: [row.board_words, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": "), state: row.state }))
+    return this.rows("id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') ORDER BY moved_at DESC, id", id)
+      .map((row) => ({ id: row.id, words: [row.board_words ?? this.form(row.id)?.[0]!.board, row.line ?? this.job(row.id)?.title].filter(Boolean).join(": "), state: row.state }))
+      .filter(({ words }) => words !== "")
+      .slice(0, BESIDE)
   }
 
   /** Everything typed, to check that nothing public quotes it. */
@@ -476,10 +482,14 @@ export class Board {
   }
 
   /** The same as one that's there: whoever sent it hears everything about that one. */
-  join(id: string, round: number, other: string): boolean {
-    const row = this.waiting(id, round)
+  join(id: string, round: number, other: string, from: "sent" | "deciding" = "sent"): boolean {
+    const row = this.waiting(id, round, from)
+    if (!row) return false
     const target = this.rows("id = ?", other)[0]
-    if (!row || !target || target.id === id || target.joined_to !== null || target.state === "kept") return false
+    if (!target || target.id === id || target.joined_to !== null || target.state === "kept") {
+      throw new BoardError(409, "not_there", "the idea it's the same as isn't there any more, so answer this one again")
+    }
+    this.sql.exec("DELETE FROM jobs WHERE idea = ?", id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", other, id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE id = ?", other, id)
     // Theirs now follows that one, so a tap of theirs on it would tell them everything twice.
@@ -543,8 +553,8 @@ export class Board {
   }
 
   /** An idea still to be answered, in the round that was read. */
-  private waiting(id: string, round: number): Row | undefined {
-    return this.rows("id = ? AND round = ? AND joined_to IS NULL AND state IN ('sent', 'deciding')", id, round)[0]
+  private waiting(id: string, round: number, from: "sent" | "deciding"): Row | undefined {
+    return this.rows("id = ? AND round = ? AND joined_to IS NULL AND state = ?", id, round, from)[0]
   }
 
   private asWaiting(row: Row, what: Waiting["for"], since: number): Waiting {
