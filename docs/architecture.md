@@ -63,6 +63,8 @@ On each ensure request it:
 The caller must write those private keys into the owning agent vault before reporting setup complete. A second identical ensure call should be boring: same mailbox, same alias, no new private keys.
 The public records include key ids so the harness can detect vault drift when mail control has no one-time private key left to return.
 
+The `mail-control mailbox ensure` and `mail-control mailbox rotate-keys` CLI commands require `--json` before they contact the service. Their JSON output contains one-time private keys: keep it private, never put it in logs or artifacts, and store each key in the owning vault immediately. `generatedPrivateKeys` is a JSON-encoded object; `"{}"` means no new keys were returned, not that the vault holds the previous keys. Earlier keys cannot be returned again; if one is lost, check `mail-control mailbox rotate-keys --help` or use the harness recovery in [Mail Recovery](mail-recovery-runbook.md). Rotation replaces keys for future mail, but cannot recover mail encrypted to a lost key.
+
 ## Mail Data Model
 
 Mail storage has two layers:

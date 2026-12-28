@@ -55,7 +55,8 @@ function tokenFile(dir: string): string {
 }
 
 test("mailbox ensure posts the agent's id and owner to the service with the token from its file, and prints the new keys under --json", async () => {
-  const service = await serve(() => ({ status: 200, body: ensuredBody }));
+  const keys = { "mail-key-1": "made-up-private-key", "source-key-1": "made-up-source-private-key" };
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { out, err, stdio } = io();
@@ -66,7 +67,65 @@ test("mailbox ensure posts the agent's id and owner to the service with the toke
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test" });
     const result = JSON.parse(out.join("")) as { mailboxAddress: string; generatedPrivateKeys: string };
     assert.equal(result.mailboxAddress, "inbox-agent@ouro.example.test");
-    assert.deepEqual(JSON.parse(result.generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+    assert.deepEqual(JSON.parse(result.generatedPrivateKeys), keys);
+  } finally {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox commands refuse without --json before contacting the service", async () => {
+  const service = await serve(() => ({ status: 200, body: ensuredBody }));
+  const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
+  try {
+    for (const command of ["ensure", "rotate-keys"]) {
+      const { out, err, stdio } = io();
+      const code = await runCli(mailControlCli, ["mailbox", command, "inbox-agent", "--owner-email", "owner@example.test", "--token-file", tokenFile(dir), "--url", service.url], stdio);
+      assert.equal(code, 2);
+      assert.match(err.join(""), /--json/);
+      assert.match(err.join(""), /not.*shown again/i);
+      assert.match(err.join(""), /rotate-keys/);
+      assert.match(err.join(""), /cannot recover/i);
+      assert.equal(out.join(""), "");
+    }
+    assert.equal(service.calls.length, 0);
+  } finally {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox command help explains the one-time private key handoff", async () => {
+  for (const command of ["ensure", "rotate-keys"]) {
+    const { out, stdio } = io();
+    assert.equal(await runCli(mailControlCli, ["mailbox", command, "--help"], stdio), 0);
+    assert.match(out.join(""), /requires --json/i);
+    assert.match(out.join(""), /keep.*private/i);
+    assert.match(out.join(""), /vault/i);
+    if (command === "rotate-keys") {
+      assert.match(out.join(""), /rotate-keys <agentId> --rotate-mailbox/);
+      assert.match(out.join(""), /rotate-keys <agentId> --owner-email <email>\s+--rotate-source-grant/);
+    }
+  }
+});
+
+test("repeated ensure returns no keys under --json without claiming they are in the vault", async () => {
+  let first = true;
+  const service = await serve(() => {
+    const body = first ? ensuredBody : { ...ensuredBody, generatedPrivateKeys: {} };
+    first = false;
+    return { status: 200, body };
+  });
+  const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
+  try {
+    const args = ["mailbox", "ensure", "inbox-agent", "--token-file", tokenFile(dir), "--url", service.url, "--json"];
+    const initial = io();
+    assert.equal(await runCli(mailControlCli, args, initial.stdio), 0);
+    assert.deepEqual(JSON.parse(JSON.parse(initial.out.join("")).generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+    const repeat = io();
+    assert.equal(await runCli(mailControlCli, args, repeat.stdio), 0);
+    assert.deepEqual(JSON.parse(JSON.parse(repeat.out.join("")).generatedPrivateKeys), {});
+    assert.doesNotMatch(repeat.out.join("") + repeat.err.join(""), /vault already holds/i);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
@@ -77,11 +136,28 @@ test("mailbox rotate-keys sends only the flags it was given, as the service name
   const service = await serve(() => ({ status: 200, body: ensuredBody }));
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
-    const { stdio } = io();
-    const code = await runCli(mailControlCli, ["mailbox", "rotate-keys", "inbox-agent", "--rotate-mailbox", "--reason", "lost laptop", "--token-file", tokenFile(dir), "--url", service.url], stdio);
+    const { out, stdio } = io();
+    const code = await runCli(mailControlCli, ["mailbox", "rotate-keys", "inbox-agent", "--rotate-mailbox", "--reason", "lost laptop", "--token-file", tokenFile(dir), "--url", service.url, "--json"], stdio);
     assert.equal(code, 0);
     assert.equal(service.calls[0]?.path, "/v1/mailboxes/rotate-keys");
     assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", rotateMailbox: true, reason: "lost laptop" });
+    assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), { "mail-key-1": "made-up-private-key" });
+  } finally {
+    await service.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox rotate-keys hands over a delegated source key under --json", async () => {
+  const keys = { "source-key-1": "made-up-source-private-key" };
+  const service = await serve(() => ({ status: 200, body: { ...ensuredBody, generatedPrivateKeys: keys } }));
+  const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
+  try {
+    const { out, stdio } = io();
+    const code = await runCli(mailControlCli, ["mailbox", "rotate-keys", "inbox-agent", "--owner-email", "owner@example.test", "--rotate-source-grant", "--token-file", tokenFile(dir), "--url", service.url, "--json"], stdio);
+    assert.equal(code, 0);
+    assert.deepEqual(service.calls[0]?.body, { agentId: "inbox-agent", ownerEmail: "owner@example.test", rotateSourceGrant: true });
+    assert.deepEqual(JSON.parse(JSON.parse(out.join("")).generatedPrivateKeys), keys);
   } finally {
     await service.close();
     rmSync(dir, { recursive: true, force: true });
@@ -93,7 +169,7 @@ test("a refused token exits 1 with the service's message and the fix", async () 
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const { err, stdio } = io();
-    const code = await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--token-file", tokenFile(dir), "--url", service.url], stdio);
+    const code = await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--token-file", tokenFile(dir), "--url", service.url, "--json"], stdio);
     assert.equal(code, 1);
     assert.match(err.join(""), /unauthorized/);
     assert.match(err.join(""), /admin token/);
@@ -107,11 +183,11 @@ test("a service that does not answer exits 3, and no token file is a usage error
   const dir = mkdtempSync(join(tmpdir(), "mail-door-"));
   try {
     const down = io();
-    assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--token-file", tokenFile(dir), "--url", "http://127.0.0.1:9"], down.stdio), 3);
+    assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--token-file", tokenFile(dir), "--url", "http://127.0.0.1:9", "--json"], down.stdio), 3);
     assert.match(down.err.join(""), /did not answer/);
 
     const missing = io();
-    assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--url", "http://127.0.0.1:9"], missing.stdio), 2);
+    assert.equal(await runCli(mailControlCli, ["mailbox", "ensure", "inbox-agent", "--url", "http://127.0.0.1:9", "--json"], missing.stdio), 2);
     assert.match(missing.err.join(""), /--token-file/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
