@@ -1086,12 +1086,13 @@ describe("the workflow that answers ideas", () => {
   })
 
   it("has a second report on the same idea looked at as soon as the first", async () => {
-    const { send, read, next, say, ok } = service()
+    const { send, read, next, answer, say, ok, pass } = service()
     await send("ann", "brick")
     await read()
-    await say(BRICK, { ...yes, ask: false })
+    answer("brick")
     for (const who of ["bob", "cat", "dan"]) {
-      await ok("POST", `/ideas/${BRICK}/report`, who, {})
+      pass(1)
+      await ok("POST", `/ideas/${BRICK}/report`, who)
       await read()
       expect((await next()).next).toMatchObject({ id: BRICK, for: "report" })
       expect(await say(BRICK, { for: "report", say: "stays" })).toBe(true)
