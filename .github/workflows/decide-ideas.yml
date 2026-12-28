@@ -24,8 +24,12 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # Outside the runner's home, which the agent's user can't read.
       - name: Install Copilot
-        run: npm install --global --silent @github/copilot@1.0.129
+        run: |
+          sudo install -d -o "$USER" -m 755 /srv/copilot
+          cp tools/idea-decider/copilot/package*.json /srv/copilot/
+          npm ci --prefix /srv/copilot --silent
       # The agent reads a stranger's words, so it runs as a user who can't see this job's files or what's in its environment.
       - name: Make the agent's user and folder
         run: |
@@ -36,5 +40,6 @@ jobs:
         env:
           AGENT_USER: idea-agent
           AGENT_DIR: /srv/idea-agent
+          COPILOT_BIN: /srv/copilot/node_modules/.bin/copilot
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
         run: node tools/idea-decider/main.mts

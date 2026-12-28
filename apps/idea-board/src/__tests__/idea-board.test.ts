@@ -1071,7 +1071,7 @@ describe("the workflow that answers ideas", () => {
   it("lets nothing else in", async () => {
     const hub = github()
     const { us, now, pass } = service({ github: hub.fetcher })
-    const tried = async (token: string) => (await us("GET", "/boards", undefined, token)).status
+    const tried = async (token: string) => (await us("GET", "", undefined, token)).status
     const seconds = now() / 1000
     for (const claims of [
       { iss: "https://evil.example" }, { aud: "https://github.com/ourostack" }, { repository_id: "1" }, { exp: seconds - 61 }, { nbf: seconds + 61 }, { exp: undefined }, { ref: "refs/heads/other" },
