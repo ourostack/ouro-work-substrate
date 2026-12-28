@@ -30,7 +30,7 @@ Email Routing is the only way mail reaches `ouro.bot`. Never turn it off or poin
 `apps/mail-worker` is the Cloudflare Worker `ouro-mail` (`apps/mail-worker/wrangler.jsonc`). It runs with pure Cloudflare R2 (`MAIL_R2` -> `ouro-mailroom`) and Cloudflare Email Sending (`SEND_EMAIL`), with zero Azure bindings or vars, and has two doors:
 
 - `email`: Cloudflare Email Routing hands it each message sent to `*@ouro.bot`. It looks the recipient up in the registry, seals the raw MIME and the parsed private envelope with the mailbox's public key, and writes `raw/`, `messages/`, `message-index/` and `candidates/` blobs to R2 `ouro-mailroom`. An unknown recipient gets a permanent `550`. Any storage failure throws, which gives the sender a temporary failure, so they retry and nothing is lost.
-- `fetch`: `GET /health`, `POST /v1/mailboxes/ensure`, `POST /v1/mailboxes/rotate-keys`, `POST /v1/outbound/send`, `GET/PUT /v1/blobs`, `GET /v1/mail/<agent>/messages`, `PUT /v1/mail/<agent>/senders/<address>`, and `GET /v1/mail/<agent>/senders/<address>/messages` (bearer token `MAIL_CONTROL_ADMIN_TOKEN`).
+- `fetch`: `GET /health`, `POST /v1/mailboxes/ensure`, `POST /v1/mailboxes/rotate-keys`, `POST /v1/outbound/send`, `GET/PUT /v1/blobs`, `GET /v1/mail/<agent>/messages`, `PUT /v1/mail/<agent>/senders/<address>`, and `GET /v1/mail/<agent>/senders/<address>/messages` (bearer token `MAIL_CONTROL_ADMIN_TOKEN`). For an agent with no mailbox, reading its messages answers 200 with an empty list and `problem: "there is no mailbox for <agent>"`, because `ouro connect mail` reads before it makes the mailbox.
 
 The Worker has one secret, and it is not a mail private key:
 

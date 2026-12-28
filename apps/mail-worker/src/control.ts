@@ -258,11 +258,10 @@ export async function handleControlRequest(request: Request, options: ControlOpt
     if (mailReadAgent) {
       const agentId = safeAddressPart(mailReadAgent)
       const { registry } = await options.registry.read()
-      if (!registry.mailboxes.some((mailbox) => mailbox.agentId === agentId)) {
-        return json(404, { ok: false, error: `mailbox for ${agentId} not found` })
-      }
       const messages = await newestNativeMail(options.blobs, agentId)
-      return json(200, { ok: true, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === agentId) })
+      // Still a 200: `ouro connect mail` reads the mailbox to check its token before it makes the mailbox.
+      const problem = registry.mailboxes.some((mailbox) => mailbox.agentId === agentId) ? undefined : `there is no mailbox for ${agentId}`
+      return json(200, { ok: true, problem, messages, senderPolicies: (registry.senderPolicies ?? []).filter((policy) => policy.agentId === agentId) })
     }
 
     if (waitingMail) {
