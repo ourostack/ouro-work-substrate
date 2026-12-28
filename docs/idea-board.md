@@ -5,7 +5,7 @@
 Three promises hold everywhere:
 
 - **Nobody needs an account, and nobody can see who anybody is.** The app makes a random id for the phone. The service keeps only its SHA-256, and no reply contains either.
-- **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are sent them to read. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. Cloudflare runs every model that reads them. It [says](https://developers.cloudflare.com/workers-ai/platform/data-usage/) it never trains on them, and doesn't keep them once it has answered unless the law or its own agreements make it.
+- **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are the ones whose AI reads them. While an idea is answered, its words and photo are also on a temporary machine at GitHub, which runs the job and is thrown away after it, so a privacy page has to name GitHub too. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. Cloudflare runs every model that reads them. It [says](https://developers.cloudflare.com/workers-ai/platform/data-usage/) it never trains on them, and doesn't keep them once it has answered unless the law or its own agreements make it.
 - **Every call is safe to run twice**, so an app can retry after a lost connection.
 
 Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`.
