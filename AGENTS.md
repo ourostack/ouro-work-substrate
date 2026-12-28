@@ -67,6 +67,7 @@ If you are here to operate production:
 - `tools/mail-control-ax`: the agent door to mail-control, declared in `actions/` and checked by the Ouro AX X-ray.
 - `apps/vault-control`: Cloudflare Worker `ouro-vault-control` for authenticated vault account creation.
 - `apps/trip-control`: Cloudflare Worker `ouro-trip-control` backed by R2 (`ouro-trips`).
+- `apps/idea-board`: Cloudflare Worker `ouro-idea-board`, every app's "Got an idea?" board. People's words live only there: never in a log, an issue or a webhook.
 - `infra/vault-host`: Vaultwarden for `vault.ouro.bot` on ouroboros-host (Colima VM + Cloudflare Tunnel), with its runbook.
 - `.github/workflows`: CI, Ouro AX X-ray, protocol parity, `mx-probe`, and Cloudflare Worker deployment (`deploy-cloudflare.yml`).
 - `docs`: the reference shelf. Keep it pleasant enough that agents actually read it.

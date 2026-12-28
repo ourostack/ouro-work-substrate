@@ -1,0 +1,212 @@
+// Cloudflare Worker entrypoint for the idea board. The Worker checks the route, the app, the phone's id and the body's
+// size, then hands the request to the app's Durable Object, which owns its ideas. Contract: docs/idea-board.md.
+import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
+import { BOARDS, READ_BY } from "./boards"
+import { logEvent } from "./log"
+
+export const MAX_WORDS = 2000
+/** A picture, in base64. One stored value holds 2 MB. */
+export const MAX_PHOTO = 1_900_000
+export const MAX_BODY_BYTES = 2_000_000
+
+const IDEA_ID = /^[0-9A-Za-z][0-9A-Za-z.-]{15,63}$/
+const PHONE_ID = /^[A-Za-z0-9_-]{32,128}$/
+const VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/
+const MAX_FIND = 200
+/** What the phone shows, by the name it was sent under. */
+const SHOWN: Record<string, State> = { sent: "sent", asked: "asked", deciding: "deciding", kept: "kept", no: "no", yes: "idea", idea: "idea", building: "building", in: "in" }
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
+export interface DurableObjectNamespaceLike {
+  idFromName(name: string): unknown
+  get(id: never): { fetch(request: Request): Promise<Response> }
+}
+
+export interface IdeaBoardEnv {
+  IDEA_BOARDS: DurableObjectNamespaceLike
+}
+
+export interface DurableObjectStateLike {
+  storage: { sql: SqlLike }
+}
+
+function failure(status: number, code: string, error: string): Response {
+  return Response.json({ ok: false, code, error }, { status })
+}
+
+/** Turns a failure into its answer, and logs it without anything a person wrote. */
+function rejected(error: unknown, app: string): Response {
+  if (error instanceof BoardError) return failure(error.status, error.code, error.message)
+  logEvent({ level: "error", component: "idea-board", event: "request_failed", message: "idea board request failed", meta: { app, reason: String(error) } })
+  return failure(500, "failed", "something broke here; try again")
+}
+
+/** The phone's id, or null when it has none yet. */
+function phone(request: Request): string | null {
+  const header = request.headers.get("authorization")
+  if (header === null) return null
+  const id = header.match(/^Bearer\s+(\S+)$/i)?.[1] ?? ""
+  if (!PHONE_ID.test(id)) throw new BoardError(401, "bad_phone_id", "send the phone's random id as Authorization: Bearer <32 to 128 letters, digits, - or _>")
+  return id
+}
+
+async function readBody(request: Request): Promise<ArrayBuffer> {
+  const tooBig = new BoardError(413, "too_big", `that's over ${MAX_BODY_BYTES} bytes; send a smaller picture`)
+  if (Number(request.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) throw tooBig
+  const body = await request.arrayBuffer()
+  if (body.byteLength > MAX_BODY_BYTES) throw tooBig
+  return body
+}
+
+export function createIdeaBoardWorker() {
+  return {
+    async fetch(request: Request, env: IdeaBoardEnv): Promise<Response> {
+      const parts = new URL(request.url).pathname.split("/").filter(Boolean)
+      if (parts.length === 1 && parts[0] === "health") return Response.json({ ok: true, service: "ouro-idea-board" })
+      const app = parts[2] ?? ""
+      if (parts[0] !== "v1" || parts[1] !== "boards" || !Object.hasOwn(BOARDS, app)) return failure(404, "not_found", "no such board")
+      try {
+        phone(request)
+        const body = request.method === "PUT" || request.method === "POST" ? await readBody(request) : undefined
+        const forwarded = new Request(request.url, { method: request.method, headers: request.headers, ...(body ? { body } : {}) })
+        return await env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never).fetch(forwarded)
+      } catch (error) {
+        return rejected(error, app)
+      }
+    },
+  }
+}
+
+async function readJson(request: Request): Promise<Record<string, unknown>> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(await request.text())
+  } catch {
+    parsed = null
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new BoardError(400, "bad_body", "the body must be a JSON object")
+  return parsed as Record<string, unknown>
+}
+
+function parseWords({ words }: Record<string, unknown>): string {
+  if (typeof words !== "string" || words.trim() === "" || words.length > MAX_WORDS) {
+    throw new BoardError(400, "bad_words", `words must be 1 to ${MAX_WORDS} characters`)
+  }
+  return words.trim()
+}
+
+function parsePhoto({ photo = null }: Record<string, unknown>): string | null {
+  if (photo !== null && (typeof photo !== "string" || photo.length > MAX_PHOTO || !BASE64.test(photo))) {
+    throw new BoardError(400, "bad_photo", `photo must be a base64 JPEG, up to ${MAX_PHOTO} characters`)
+  }
+  return photo
+}
+
+function parseId(id: unknown): string {
+  if (typeof id !== "string" || !IDEA_ID.test(id)) throw new BoardError(400, "bad_id", "an idea's id is a UUID the phone makes")
+  return id
+}
+
+function parseSeen({ ideas }: Record<string, unknown>): [string, State][] {
+  if (!Array.isArray(ideas)) throw new BoardError(400, "bad_ideas", "ideas must be a list of {id, state}")
+  return ideas.map((idea) => {
+    const { id, state } = Object(idea) as Record<string, unknown>
+    if (typeof state !== "string" || !Object.hasOwn(SHOWN, state)) throw new BoardError(400, "bad_state", "state must be the state or place that was shown")
+    return [parseId(id), SHOWN[state]!]
+  })
+}
+
+/** One app's board over HTTP. */
+export class BoardHandler {
+  readonly board: Board
+
+  constructor(state: DurableObjectStateLike, now?: () => number) {
+    this.board = new Board(state.storage.sql, now)
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url)
+    const [, , app, ...rest] = url.pathname.split("/").filter(Boolean) as [string, string, string, ...string[]]
+    try {
+      const response = await this.handle(request, url, app, rest)
+      logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
+      return response
+    } catch (error) {
+      return rejected(error, app)
+    }
+  }
+
+  private async handle(request: Request, url: URL, app: string, rest: string[]): Promise<Response> {
+    const { method } = request
+    const phoneId = phone(request)
+    const maybePerson = phoneId === null ? null : personFor(phoneId)
+    const person = (): string => {
+      if (maybePerson === null) throw new BoardError(401, "no_phone_id", "this needs the phone's random id as Authorization: Bearer <id>")
+      return maybePerson
+    }
+    const version = url.searchParams.get("version")
+    if (version !== null && !VERSION.test(version)) throw new BoardError(400, "bad_version", "version must look like 1.4 or 1.4.2")
+    const viewer = { person: maybePerson, version }
+    const { board } = this
+    const address = (picture: string) => `${url.origin}/v1/boards/${app}/pictures/${picture}.png`
+    const done = () => Response.json({ ok: true })
+    const page = (find: string) => Response.json({ open: true, readBy: READ_BY, ...board.page(viewer, find, address) })
+    const back = (idea: string) => Response.json(board.one(idea, viewer, address))
+
+    if (rest.length === 0 && method === "GET") {
+      return page("")
+    }
+    if (rest[0] === "pictures" && rest.length === 3 && method === "GET") {
+      const png = Buffer.from(board.picture(rest[1]!, rest[2]!.replace(/\.png$/, "")), "base64")
+      return new Response(png, { headers: { "content-type": "image/png", "cache-control": "private, max-age=86400" } })
+    }
+    const what = `${method} ${[rest[0], ...rest.slice(2)].join("/")}`
+    if (rest.length === 1) {
+      if (what === "POST ideas") {
+        const body = await readJson(request)
+        const id = parseId(body.id)
+        board.send(id, person(), parseWords(body), parsePhoto(body))
+        return back(id)
+      }
+      if (what === "DELETE ideas") {
+        board.forget(person())
+        return done()
+      }
+      if (what === "POST find") {
+        // In the body, because a URL ends up in logs.
+        const { find } = await readJson(request)
+        if (typeof find !== "string" || find.length > MAX_FIND) throw new BoardError(400, "bad_find", `find must be up to ${MAX_FIND} characters`)
+        return page(find)
+      }
+      if (what === "POST seen") {
+        for (const [idea, state] of parseSeen(await readJson(request))) board.seen(idea, person(), state)
+        return done()
+      }
+      throw new BoardError(404, "not_found", "nothing there")
+    }
+    const id = parseId(rest[1])
+    switch (what) {
+      case "POST ideas/yes":
+        board.confirm(id, person())
+        return back(id)
+      case "PUT ideas/words":
+        board.changeWords(id, person(), parseWords(await readJson(request)))
+        return back(id)
+      case "DELETE ideas":
+        board.takeBack(id, person())
+        return done()
+      case "PUT ideas/want": {
+        const { wanted } = await readJson(request)
+        if (typeof wanted !== "boolean") throw new BoardError(400, "bad_wanted", "wanted must be true or false")
+        if (wanted) board.want(id, person(), version)
+        else board.unwant(id, person())
+        return back(id)
+      }
+      case "POST ideas/report":
+        board.report(id, person())
+        return done()
+      default:
+        throw new BoardError(404, "not_found", "nothing there")
+    }
+  }
+}

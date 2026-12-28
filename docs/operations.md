@@ -10,6 +10,7 @@ Ouro Work Substrate runs 100% on Cloudflare (Azure Container Apps, Postgres, ACR
 - `ouro-vault-control`: Cloudflare Worker in `apps/vault-control` for authenticated Vaultwarden account creation.
 - `ouro-trip-control`: Cloudflare Worker in `apps/trip-control`, backed by Cloudflare R2 bucket `ouro-trips`.
 - `ouro-event-relay`: Cloudflare Worker in `apps/event-relay` on `events.ouro.bot`, with one SQLite Durable Object per agent ([contract](event-relay.md)).
+- `ouro-idea-board`: Cloudflare Worker in `apps/idea-board` on `ideas.ouro.bot`, with one SQLite Durable Object per app ([contract](idea-board.md)). `GET /health` says it's up.
 
 Current production:
 
@@ -109,12 +110,13 @@ Outbound native-agent mail uses Cloudflare Email Sending via the `SEND_EMAIL` bi
 
 ## Deploy
 
-Changes to `packages/work-protocol/**`, `apps/mail-worker/**`, `apps/vault-control/**`, `apps/trip-control/**`, `apps/event-relay/**`, or `.github/workflows/deploy-cloudflare.yml` on `main` trigger `.github/workflows/deploy-cloudflare.yml`, which deploys:
+Changes to `packages/work-protocol/**`, `apps/mail-worker/**`, `apps/vault-control/**`, `apps/trip-control/**`, `apps/event-relay/**`, `apps/idea-board/**`, or `.github/workflows/deploy-cloudflare.yml` on `main` trigger `.github/workflows/deploy-cloudflare.yml`, which deploys:
 
 - `apps/mail-worker/wrangler.jsonc` (`ouro-mail` on `mail.ouro.bot`)
 - `apps/vault-control/wrangler.jsonc` (`ouro-vault-control`)
 - `apps/trip-control/wrangler.jsonc` (`ouro-trip-control`)
 - `apps/event-relay/wrangler.jsonc` (`ouro-event-relay` on `events.ouro.bot`)
+- `apps/idea-board/wrangler.jsonc` (`ouro-idea-board` on `ideas.ouro.bot`)
 
 Use manual deployment for intentional redeploys:
 

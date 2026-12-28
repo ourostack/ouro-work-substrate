@@ -1,0 +1,534 @@
+// One app's ideas, kept in its Durable Object's SQLite storage.
+//
+// Nobody but its sender sees an idea until it's answered and on the board. A person is only ever the SHA-256 of the
+// random id their app made, and never leaves this file. Every step can run twice.
+import { createHash, randomUUID } from "node:crypto"
+
+/** The part of Cloudflare's `SqlStorage` the board uses. */
+export interface SqlLike {
+  exec(query: string, ...bindings: unknown[]): Iterable<Record<string, unknown>>
+}
+
+export class BoardError extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) {
+    super(message)
+  }
+}
+
+/** Where an idea has got to. `sent` hasn't been answered; `asked` waits for its sender's "Yes, that!". */
+export type State = "sent" | "asked" | "deciding" | "kept" | "no" | "idea" | "building" | "in"
+
+const CAN_CHANGE: readonly State[] = ["sent", "asked", "deciding"]
+const ANSWERED: readonly State[] = ["idea", "building", "in"]
+/** The order an idea goes through, so a late "seen" never takes somebody back to an earlier one. */
+const ORDER: readonly State[] = ["sent", "deciding", "asked", "kept", "idea", "building", "in", "no"]
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/** Most ideas each part of the board sends at once; `find` reaches the rest. */
+export const PAGE = 50
+
+interface Row {
+  id: string
+  person: string | null
+  words: string | null
+  board_words: string | null
+  line: string | null
+  /** The name its two pictures are kept under, which nobody can guess. */
+  drawing: string | null
+  says: string | null
+  reason: string | null
+  state: State
+  round: number
+  joined_to: string | null
+  bug: number
+  sent_at: number
+  moved_at: number
+  in_version: string | null
+  in_spot: string | null
+  in_name: string | null
+}
+
+/** One of the ideas this phone sent. The fields are the screens' own, from docs/idea-board.md. */
+export interface Yours {
+  id: string
+  words: string
+  state: "sent" | "asked" | "yes" | "no" | "kept" | "deciding" | "in"
+  answer: string | null
+  line: string | null
+  drawing: Drawing | null
+  spot: string | null
+  unseen: boolean
+  canChange: boolean
+  /** It's in, and this phone's copy of the app is older. */
+  update: boolean
+}
+
+/** One of everybody else's. */
+export interface Other {
+  id: string
+  words: string | null
+  place: "idea" | "building" | "in" | "no"
+  answer: string | null
+  line: string | null
+  drawing: Drawing | null
+  wanted: boolean
+  /** How many other people want it. Null until this phone does, and when nobody else does. */
+  count: number | null
+  canReport: boolean
+  spot: string | null
+  unseen: boolean
+  update: boolean
+}
+
+export interface Drawing {
+  /** The app's page with the pencil on it. */
+  screen: string
+  /** Only the pencil lines, on a clear background. */
+  alone: string
+  /** What VoiceOver reads. */
+  says: string
+}
+
+export interface Page {
+  yours: Yours[]
+  others: Other[]
+  /** There's more on the board than this; `find` reaches it. */
+  more: boolean
+  /** The one new thing somebody else asked for, until this phone has seen it. */
+  new: { id: string; spot: string; name: string } | null
+}
+
+export interface Viewer {
+  person: string | null
+  version: string | null
+}
+
+export type Answer =
+  | { say: "yes"; words: string | null; line: string | null; ask: boolean; bug: boolean }
+  | { say: "no" | "kept"; reason: string }
+  | { say: "deciding" }
+
+export function personFor(phoneId: string): string {
+  return createHash("sha256").update(phoneId).digest("hex")
+}
+
+/** Whether `version` is `wanted` or later, comparing dotted numbers. */
+export function hasVersion(version: string, wanted: string): boolean {
+  const left = version.split(".").map(Number)
+  const right = wanted.split(".").map(Number)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const difference = (left[i] ?? 0) - (right[i] ?? 0)
+    if (difference !== 0) return difference > 0
+  }
+  return true
+}
+
+function squash(text: string): string {
+  return text.trim().replace(/\s+/gu, " ")
+}
+
+/** Whether `cut` is `words` with whole words taken out and nothing added, moved or changed. */
+export function isCutOf(cut: string, words: string): boolean {
+  const kept = squash(cut).split(" ")
+  if (kept[0] === "") return false
+  let next = 0
+  for (const word of squash(words).split(" ")) if (word === kept[next]) next++
+  return next === kept.length
+}
+
+export class Board {
+  constructor(private readonly sql: SqlLike, private readonly now: () => number = Date.now) {
+    sql.exec(`CREATE TABLE IF NOT EXISTS ideas (
+      id TEXT PRIMARY KEY, person TEXT, words TEXT, board_words TEXT, line TEXT, drawing TEXT, says TEXT, reason TEXT,
+      state TEXT NOT NULL, round INTEGER NOT NULL, joined_to TEXT, bug INTEGER NOT NULL, sent_at INTEGER NOT NULL,
+      moved_at INTEGER NOT NULL, in_version TEXT, in_spot TEXT, in_name TEXT)`)
+    sql.exec("CREATE INDEX IF NOT EXISTS ideas_person ON ideas (person)")
+    sql.exec("CREATE INDEX IF NOT EXISTS ideas_joined ON ideas (joined_to)")
+    sql.exec("CREATE INDEX IF NOT EXISTS ideas_state ON ideas (state, moved_at)")
+    sql.exec("CREATE TABLE IF NOT EXISTS photos (idea TEXT PRIMARY KEY, base64 TEXT NOT NULL)")
+    sql.exec("CREATE TABLE IF NOT EXISTS pictures (name TEXT, which TEXT, base64 TEXT NOT NULL, PRIMARY KEY (name, which))")
+    sql.exec("CREATE TABLE IF NOT EXISTS wants (idea TEXT, person TEXT, PRIMARY KEY (idea, person)) WITHOUT ROWID")
+    sql.exec("CREATE INDEX IF NOT EXISTS wants_person ON wants (person)")
+    // The state each person has looked at. The phone says which one that was, so an answer it never got is still news.
+    sql.exec("CREATE TABLE IF NOT EXISTS shown (idea TEXT, person TEXT, state TEXT NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS reports (idea TEXT, person TEXT, at INTEGER NOT NULL, PRIMARY KEY (idea, person)) WITHOUT ROWID")
+    // Ids only, so a Send that arrives after its idea was taken back can't put it back.
+    sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
+  }
+
+  // What an app does
+
+  /** The whole page: what this phone sent, then what's in, being built and wanted. */
+  page(viewer: Viewer, find: string, address: (picture: string) => string): Page {
+    const yours = this.mine(viewer.person).map((row) => this.yours(row, viewer, address))
+    const parts: Record<Other["place"], Other[]> = { no: [], in: [], building: [], idea: [] }
+    let more = false
+    const wanted = squash(find).toLowerCase()
+    for (const row of this.rows(`state IN ('idea', 'building', 'in', 'no') AND bug = 0 AND joined_to IS NULL ORDER BY moved_at DESC, id`)) {
+      if (this.ownsInto(row.id, viewer.person) || !this.canSee(row, viewer.person)) continue
+      if (wanted !== "" && !`${row.board_words ?? ""} ${row.line ?? ""}`.toLowerCase().includes(wanted)) continue
+      const other = this.other(row, viewer, address)
+      // A no is said once, to those who wanted it.
+      if (other.place === "no" && !other.unseen) continue
+      if (parts[other.place].length < PAGE || other.unseen) parts[other.place].push(other)
+      else more = true
+    }
+    const others = [...parts.no, ...parts.in, ...parts.building, ...parts.idea]
+    return { yours, others, more, new: this.newest(viewer) }
+  }
+
+  /** Sends an idea. The phone makes its id, so the same Send twice is one idea. */
+  send(id: string, person: string, words: string, photo: string | null): void {
+    if (this.rows("id = ?", id).length > 0) {
+      this.own(id, person)
+      return
+    }
+    if ([...this.sql.exec("SELECT id FROM gone WHERE id = ?", id)].length > 0) throw new BoardError(410, "taken_back", "that idea was taken back")
+    this.sql.exec(
+      "INSERT INTO ideas (id, person, words, state, round, bug, sent_at, moved_at) VALUES (?, ?, ?, 'sent', 1, 0, ?, ?)", id, person, words, this.now(), this.now(),
+    )
+    if (photo !== null) this.sql.exec("INSERT INTO photos (idea, base64) VALUES (?, ?)", id, photo)
+  }
+
+  /** New words replace the old ones and go round again. A picture that came with them stays. */
+  changeWords(id: string, person: string, words: string): void {
+    const row = this.own(id, person)
+    if (row.words === words) return
+    if (row.joined_to === null && !CAN_CHANGE.includes(row.state)) {
+      throw new BoardError(409, "answered", "that idea has its answer, so send the new words as a new idea")
+    }
+    if (row.joined_to === null) this.release(id)
+    this.restart(id, words)
+  }
+
+  /** "Yes, that!" */
+  confirm(id: string, person: string): void {
+    const row = this.own(id, person)
+    if (row.state !== "asked") {
+      if (ANSWERED.includes(row.state)) return
+      throw new BoardError(409, "not_asked", "nothing was asked about that idea")
+    }
+    this.move(id, "idea")
+    this.markShown(id, person, "idea")
+  }
+
+  want(id: string, person: string, version: string | null): void {
+    if (this.wants(id, person)) return
+    const row = this.onBoard(id, person)
+    if (this.ownsInto(id, person)) return
+    this.sql.exec("INSERT INTO wants (idea, person) VALUES (?, ?)", id, person)
+    // They tapped it as their phone shows it now, so only what happens next is news.
+    this.markShown(id, person, this.stateFor(row, row, { person, version }))
+  }
+
+  unwant(id: string, person: string): void {
+    this.sql.exec("DELETE FROM wants WHERE idea = ? AND person = ?", id, person)
+  }
+
+  /** This phone's person has looked at this idea, in this state. */
+  seen(id: string, person: string, state: State): void {
+    const before = this.shown(id, person)
+    if (this.rows("id = ?", id).length === 0 || (before !== null && ORDER.indexOf(before) >= ORDER.indexOf(state))) return
+    this.markShown(id, person, state)
+  }
+
+  /** Hides an idea from whoever reported it, at once. */
+  report(id: string, person: string): void {
+    if (this.reported(id, person)) return
+    const row = this.rows("id = ?", id)[0]
+    if (!row || (row.person !== person && !this.canSee(row, person))) throw new BoardError(404, "not_found", "no such idea")
+    if (row.person === person) throw new BoardError(409, "yours", "that one's yours; take it back instead")
+    this.unwant(id, person)
+    this.sql.exec("INSERT INTO reports (idea, person, at) VALUES (?, ?, ?)", id, person, this.now())
+  }
+
+  takeBack(id: string, person: string): void {
+    if (this.rows("id = ?", id).length > 0) this.remove(this.own(id, person))
+    this.sql.exec("INSERT OR IGNORE INTO gone (id) VALUES (?)", id)
+  }
+
+  /** Everything this phone ever sent, wanted, saw or reported. */
+  forget(person: string): void {
+    for (const { id } of this.mine(person)) this.takeBack(id, person)
+    for (const table of ["wants", "shown", "reports"]) this.sql.exec(`DELETE FROM ${table} WHERE person = ?`, person)
+  }
+
+  /** One picture, as base64 PNG. Its name can't be guessed, so whoever has it was shown it. */
+  picture(name: string, which: string): string {
+    const [picture] = [...this.sql.exec("SELECT base64 FROM pictures WHERE name = ? AND which = ?", name, which)] as { base64: string }[]
+    if (!picture) throw new BoardError(404, "not_found", "no picture there")
+    return picture.base64
+  }
+
+  /** One idea as this phone sees it. */
+  one(id: string, viewer: Viewer, address: (picture: string) => string): Yours | Other {
+    const row = this.rows("id = ?", id)[0]
+    if (row && row.person !== null && row.person === viewer.person) return this.yours(row, viewer, address)
+    if (!row || !this.canSee(row, viewer.person)) throw new BoardError(404, "not_found", "no such idea")
+    return this.other(row, viewer, address)
+  }
+
+  // What happens to an idea. `round` is the one that was read, so an answer to words since changed does nothing.
+
+  answer(id: string, round: number, answer: Answer): boolean {
+    const row = this.waiting(id, round)
+    if (!row) return false
+    if (answer.say === "yes") {
+      if (answer.words !== null && !isCutOf(answer.words, row.words!)) {
+        throw new BoardError(400, "not_their_words", "the board's words must be the person's own, cut down and never reworded")
+      }
+      if (answer.ask && answer.line === null) throw new BoardError(400, "nothing_to_ask", "asking needs a line saying what would happen")
+      this.sql.exec("UPDATE ideas SET board_words = ?, line = ?, reason = NULL, bug = ? WHERE id = ?", answer.words, answer.line, answer.bug ? 1 : 0, id)
+      this.move(id, answer.ask ? "asked" : "idea")
+    } else {
+      this.sql.exec("UPDATE ideas SET reason = ? WHERE id = ?", answer.say === "deciding" ? null : answer.reason, id)
+      this.move(id, answer.say)
+      // Kept off is about one person's words, so whoever sent the same thing is read on their own.
+      if (answer.say === "kept") this.release(id)
+    }
+    return true
+  }
+
+  /** The same as one that's there: whoever sent it hears everything about that one. */
+  join(id: string, round: number, other: string): boolean {
+    const row = this.waiting(id, round)
+    const target = this.rows("id = ?", other)[0]
+    if (!row || !target || target.id === id || target.joined_to !== null || target.state === "kept") return false
+    this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", other, id)
+    this.sql.exec("UPDATE ideas SET joined_to = ? WHERE id = ?", other, id)
+    // Theirs now follows that one, so a tap of theirs on it would tell them everything twice.
+    this.unwant(other, row.person!)
+    return true
+  }
+
+  draw(id: string, round: number, drawing: Drawing): boolean {
+    const row = this.rows("id = ? AND round = ? AND joined_to IS NULL", id, round)[0]
+    if (!row || !["asked", "idea", "building"].includes(row.state)) return false
+    this.rubOut(row)
+    const name = randomUUID()
+    for (const which of ["screen", "alone"] as const) this.sql.exec("INSERT INTO pictures (name, which, base64) VALUES (?, ?, ?)", name, which, drawing[which])
+    this.sql.exec("UPDATE ideas SET drawing = ?, says = ? WHERE id = ?", name, drawing.says, id)
+    return true
+  }
+
+  building(id: string): boolean {
+    return this.advance(id, "idea", "building")
+  }
+
+  /** It's in `version` (null when everybody has it at once, such as a website) and somebody has tried it. */
+  isIn(id: string, version: string | null, at: { spot: string; name: string } | null): boolean {
+    if (!this.advance(id, "building", "in")) return false
+    this.sql.exec("UPDATE ideas SET in_version = ?, in_spot = ?, in_name = ? WHERE id = ?", version, at?.spot ?? null, at?.name ?? null, id)
+    return true
+  }
+
+  // Inside
+
+  private rows(where: string, ...bindings: unknown[]): Row[] {
+    return [...this.sql.exec(`SELECT * FROM ideas WHERE ${where}`, ...bindings)] as unknown as Row[]
+  }
+
+  private mine(person: string | null): Row[] {
+    return person === null ? [] : this.rows("person = ? ORDER BY sent_at DESC, id", person)
+  }
+
+  private own(id: string, person: string): Row {
+    const row = this.rows("id = ? AND person = ?", id, person)[0]
+    if (!row) throw new BoardError(404, "not_found", "no such idea of yours")
+    return row
+  }
+
+  /** An idea still to be answered, in the round that was read. */
+  private waiting(id: string, round: number): Row | undefined {
+    return this.rows("id = ? AND round = ? AND joined_to IS NULL AND state IN ('sent', 'deciding')", id, round)[0]
+  }
+
+  private root(row: Row): Row {
+    return row.joined_to === null ? row : this.rows("id = ?", row.joined_to)[0]!
+  }
+
+  private wants(id: string, person: string): boolean {
+    return [...this.sql.exec("SELECT idea FROM wants WHERE idea = ? AND person = ?", id, person)].length > 0
+  }
+
+  private reported(id: string, person: string): boolean {
+    return [...this.sql.exec("SELECT idea FROM reports WHERE idea = ? AND person = ?", id, person)].length > 0
+  }
+
+  private ownsInto(id: string, person: string | null): boolean {
+    return this.rows("person = ? AND (id = ? OR joined_to = ?)", person, id, id).length > 0
+  }
+
+  /** On the board for somebody who didn't send it. */
+  private visible(row: Row, person: string | null): boolean {
+    return ANSWERED.includes(row.state) && row.bug === 0 && row.joined_to === null &&
+      (row.board_words !== null || row.line !== null || row.drawing !== null) &&
+      (person === null || !this.reported(row.id, person))
+  }
+
+  /** Whether it's on the page at all: on the board, or a no to something this phone wanted. */
+  private canSee(row: Row, person: string | null): boolean {
+    return this.visible(row, person) || (row.state === "no" && person !== null && this.wants(row.id, person))
+  }
+
+  private onBoard(id: string, person: string): Row {
+    const row = this.rows("id = ?", id)[0]
+    if (!row || (row.person !== person && !this.visible(row, person))) throw new BoardError(404, "not_found", "no such idea")
+    return row
+  }
+
+  private count(id: string, person: string): number | null {
+    const [{ count }] = [...this.sql.exec(
+      `SELECT COUNT(DISTINCT person) AS count FROM (
+        SELECT person FROM wants WHERE idea = ? UNION SELECT person FROM ideas WHERE (id = ? OR joined_to = ?) AND person IS NOT NULL
+      ) WHERE person <> ?`, id, id, id, person,
+    )] as [{ count: number }]
+    return count === 0 ? null : count
+  }
+
+  /** The state this phone is told: in isn't in until its own copy has it, or a day has gone by. */
+  private stateFor(row: Row, root: Row, viewer: Viewer): State {
+    // Somebody else is being asked, or theirs is with the owner: for this phone it still has no answer.
+    if (row !== root && (root.state === "asked" || root.state === "deciding")) return "sent"
+    if (root.state !== "in" || this.has(root, viewer) || this.now() - root.moved_at >= DAY_MS) return root.state
+    return "building"
+  }
+
+  private has(root: Row, viewer: Viewer): boolean {
+    return root.in_version === null || (viewer.version !== null && hasVersion(viewer.version, root.in_version))
+  }
+
+  private yours(row: Row, viewer: Viewer, address: (picture: string) => string): Yours {
+    const root = this.root(row)
+    const person = viewer.person!
+    const state = this.stateFor(row, root, viewer)
+    const said = state === "idea" || state === "building" ? "yes" : state
+    return {
+      id: row.id,
+      words: row !== root || row.board_words === null ? row.words! : row.board_words,
+      state: said,
+      answer: root.reason ?? (row !== root && said === "yes" ? "This one's already on its way." : null),
+      ...this.picturesOf(state === "sent" ? null : root, address),
+      spot: state === "in" ? root.in_spot : null,
+      unseen: this.isNews(row.id, person, state, true),
+      canChange: row !== root || CAN_CHANGE.includes(row.state),
+      update: state === "in" && !this.has(root, viewer),
+    }
+  }
+
+  private other(row: Row, viewer: Viewer, address: (picture: string) => string): Other {
+    const { person } = viewer
+    const place = this.stateFor(row, row, viewer) as Other["place"]
+    const wanted = person !== null && this.wants(row.id, person)
+    return {
+      id: row.id,
+      words: row.board_words,
+      place,
+      answer: row.reason,
+      ...this.picturesOf(row, address),
+      wanted,
+      count: wanted ? this.count(row.id, person) : null,
+      canReport: row.person !== null,
+      spot: place === "in" ? row.in_spot : null,
+      unseen: wanted && this.isNews(row.id, person, place, false),
+      update: place === "in" && !this.has(row, viewer),
+    }
+  }
+
+  private picturesOf(row: Row | null, address: (picture: string) => string): { line: string | null; drawing: Drawing | null } {
+    if (row === null) return { line: null, drawing: null }
+    const drawing = row.drawing === null ? null
+      : { screen: address(`${row.drawing}/screen`), alone: address(`${row.drawing}/alone`), says: row.says! }
+    return { line: row.line, drawing }
+  }
+
+  /** Only ever the newest, so it can't turn into one after another. Whoever wanted it hears that way instead. */
+  private newest(viewer: Viewer): Page["new"] {
+    const { person } = viewer
+    if (person === null) return null
+    const row = this.rows("state = 'in' AND bug = 0 AND joined_to IS NULL AND in_spot IS NOT NULL ORDER BY moved_at DESC, id")
+      .find((found) => this.visible(found, person) && this.has(found, viewer))
+    if (!row || this.ownsInto(row.id, person) || this.wants(row.id, person) || this.shown(row.id, person) === "in") return null
+    return { id: row.id, spot: row.in_spot!, name: row.in_name! }
+  }
+
+  /** Whether this phone's person has yet to look at this state. */
+  private isNews(id: string, person: string, state: State, mine: boolean): boolean {
+    if (state === "sent") return false
+    const shown = this.shown(id, person)
+    // "Being built" says nothing a yes hasn't: it's news only to a sender who hasn't had the yes.
+    if (state === "building" || state === "idea") return mine && !ANSWERED.includes(shown ?? "sent")
+    return shown !== state
+  }
+
+  private shown(id: string, person: string): State | null {
+    const [row] = [...this.sql.exec("SELECT state FROM shown WHERE idea = ? AND person = ?", id, person)] as { state: State }[]
+    return row?.state ?? null
+  }
+
+  private markShown(id: string, person: string, state: State): void {
+    this.sql.exec("INSERT INTO shown (idea, person, state) VALUES (?, ?, ?) ON CONFLICT (idea, person) DO UPDATE SET state = excluded.state", id, person, state)
+  }
+
+  private move(id: string, state: State): void {
+    this.sql.exec("UPDATE ideas SET state = ?, moved_at = ? WHERE id = ?", state, this.now(), id)
+  }
+
+  private advance(id: string, from: State, to: State): boolean {
+    if (this.rows("id = ? AND state = ? AND joined_to IS NULL", id, from).length === 0) return false
+    this.move(id, to)
+    return true
+  }
+
+  private rubOut(row: Row): void {
+    if (row.drawing !== null) this.sql.exec("DELETE FROM pictures WHERE name = ?", row.drawing)
+  }
+
+  /** Back to the start, to be read again. */
+  private restart(id: string, words: string): void {
+    this.rubOut(this.rows("id = ?", id)[0]!)
+    this.sql.exec(
+      `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
+        state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
+    )
+    this.sql.exec("DELETE FROM shown WHERE idea = ?", id)
+  }
+
+  /** What was joined to an idea that isn't what it was goes back to be read by itself. */
+  private release(id: string): void {
+    for (const row of this.rows("joined_to = ?", id)) this.restart(row.id, row.words!)
+  }
+
+  private remove(row: Row): void {
+    const { id } = row
+    this.sql.exec("DELETE FROM photos WHERE idea = ?", id)
+    this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
+    if (row.joined_to === null) {
+      const onBoard = this.visible(row, null)
+      if (onBoard && (row.line !== null || row.drawing !== null) && this.count(id, row.person!) !== null) {
+        this.sql.exec("UPDATE ideas SET person = NULL, words = NULL, board_words = NULL WHERE id = ?", id)
+        return
+      }
+      if (CAN_CHANGE.includes(row.state)) {
+        this.release(id)
+        this.rubOut(row)
+      } else this.handOver(row)
+    }
+    for (const table of ["wants", "shown", "reports"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    this.sql.exec("DELETE FROM ideas WHERE id = ?", id)
+  }
+
+  /** Whoever else sent the same thing keeps the answer they were given, under their own words. */
+  private handOver(row: Row): void {
+    const [heir] = this.rows("joined_to = ? ORDER BY sent_at, id", row.id)
+    if (!heir) {
+      this.rubOut(row)
+      return
+    }
+    this.sql.exec(
+      `UPDATE ideas SET (state, line, drawing, says, reason, bug, moved_at, in_version, in_spot, in_name) =
+        (SELECT state, line, drawing, says, reason, bug, moved_at, in_version, in_spot, in_name FROM ideas WHERE id = ?), joined_to = NULL WHERE id = ?`, row.id, heir.id,
+    )
+    this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", heir.id, row.id)
+  }
+}

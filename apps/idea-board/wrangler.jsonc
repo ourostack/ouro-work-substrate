@@ -1,0 +1,17 @@
+// The idea board: one small service that keeps "Got an idea?" for every app, one SQLite-backed Durable Object per app.
+// Deploy and rollback: docs/operations.md. Contract: docs/idea-board.md.
+{
+  "name": "ouro-idea-board",
+  "account_id": "4b157323bc7b08c0f6b0dc9c23b1e2b1",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "routes": [{ "pattern": "ideas.ouro.bot", "custom_domain": true }],
+  // Cloudflare's own log of each request holds its address, and a picture's address is what lets somebody see it.
+  "observability": { "enabled": true, "logs": { "enabled": true, "invocation_logs": false } },
+  "durable_objects": {
+    "bindings": [{ "name": "IDEA_BOARDS", "class_name": "IdeaBoard" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["IdeaBoard"] }]
+}

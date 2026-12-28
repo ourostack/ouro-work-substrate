@@ -1,0 +1,79 @@
+# Idea Board
+
+`ouro-idea-board` (`apps/idea-board`) keeps the "Got an idea?" board of every app. Each app has one SQLite-backed Durable Object (`IdeaBoard`) that holds its ideas and no other app's.
+
+Three promises hold everywhere:
+
+- **Nobody needs an account, and nobody can see who anybody is.** The app makes a random id for the phone. The service keeps only its SHA-256, and no reply contains either.
+- **People's words and photos live only here.** They never go in a log, an issue or a webhook. Taking an idea back deletes them; Cloudflare can still restore the whole board to any moment of the past 30 days, so an app's privacy page should say deleted words are gone for good after 30 days.
+- **Every call is safe to run twice**, so an app can retry after a lost connection.
+
+Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`.
+
+## Add an app
+
+Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `rehearsal` is for made-up ideas: build screens against it and try the whole line there.
+
+## Contract (v1)
+
+Everything below is under `/v1/boards/<app>`. Send the phone's id as `Authorization: Bearer <id>`: 32 to 128 letters, digits, `-` or `_`. Reading the page works without one, for a phone that has never sent or wanted anything. Every other call but `find` answers 401 without it.
+
+Put `?version=` with the app's version on every call, so an idea never reads as in the app before this phone has it. A website leaves it out.
+
+| Call | Does | Gives back |
+| --- | --- | --- |
+| `GET` | The page | the page |
+| `POST /find` `{find}` | Searches the whole board. It's in the body because addresses end up in logs. | the page, with only what matches in `others` |
+| `POST /ideas` `{id, words, photo?}` | Sends an idea. The phone makes the `id`, a UUID. `photo` is a base64 JPEG. | that one of `yours` |
+| `POST /ideas/<id>/yes` | "Yes, that!" | that one of `yours` |
+| `PUT /ideas/<id>/words` `{words}` | Changes the words, and it goes round again | that one of `yours` |
+| `DELETE /ideas/<id>` | Takes it back | `{"ok": true}` |
+| `DELETE /ideas` | Deletes everything this phone sent, wanted, saw or reported | `{"ok": true}` |
+| `PUT /ideas/<id>/want` `{wanted}` | "I want this too", or undoes it | that one of `others`, or 404 when it has left the board |
+| `POST /ideas/<id>/report` | Hides it from this phone at once and records the report | `{"ok": true}` |
+| `POST /seen` `{ideas: [{id, state}]}` | The person has looked at these. `state` is the `state` or `place` that was on the screen, so an answer that never reached the phone stays news. | `{"ok": true}` |
+
+The page:
+
+- `open`: whether Send works.
+- `readBy`: the companies whose AI reads what somebody types. The line by the first Send names them.
+- `yours`: `id`, `words`, `state`, `answer`, `line`, `drawing`, `spot`, `unseen`, `canChange`, `update`.
+- `others`: `id`, `words`, `place`, `answer`, `line`, `drawing`, `wanted`, `count`, `canReport`, `spot`, `unseen`, `update`.
+- `more`: there are others past the 50 of each kind sent here; `find` reaches them. News for this phone is always sent.
+- `new`: `{id, spot, name}` of the newest finished thing somebody else asked for, until this phone has seen it, or null.
+
+| `state` | What the sender is told |
+| --- | --- |
+| `sent` | It's here and has no answer yet |
+| `asked` | `line` says what would happen: is that it? |
+| `yes` | We're making it |
+| `deciding` | The owner is deciding |
+| `no`, `kept` | It's a no, or it's kept off the board. `answer` says why. |
+| `in` | It's in the app. `spot` is the app's own name for where. |
+
+`place` is `idea`, `building`, `in` or `no`. A `no` is sent only to somebody who wanted it, until they've seen it.
+
+`count` is how many other people want an idea, null for none and until this phone wants it too. `words` is null on `others` when its writer took it back, or when only `line` may be shown.
+
+An idea is `in` for a phone once that phone's `version` has it, or a day after the release; then `update` is true until the phone has the version.
+
+`drawing` is `{screen, alone, says}`: the app's page with the pencil on it, the pencil lines alone on a clear background, and what VoiceOver reads. The two pictures are PNG addresses nobody can guess, and they load without the phone's id.
+
+A refusal is `{"ok": false, "code", "error"}`:
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `bad_…` | Something in the request is the wrong shape; `error` says what |
+| 401 | `no_phone_id`, `bad_phone_id` | The phone's id is missing or the wrong shape |
+| 404 | `not_found` | No such board, idea or picture, or it isn't this phone's |
+| 409 | `answered` | Changing an idea that has its answer. Send a new one. |
+| 409 | `not_asked` | "Yes, that!" when nothing was asked |
+| 409 | `yours` | Reporting their own idea |
+| 410 | `taken_back` | Sending an idea again after taking it back |
+| 413 | `too_big` | A body over 2,000,000 bytes |
+
+Words can be 2,000 characters, and a photo 1,900,000 characters of base64.
+
+## What isn't here yet
+
+Nothing answers an idea yet, so each one stays `sent`, and a report only hides the idea from whoever made it. Reading, deciding, building, trying and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
