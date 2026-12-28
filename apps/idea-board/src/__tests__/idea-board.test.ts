@@ -864,7 +864,7 @@ describe("what our agents do", () => {
     await say(ideaId("snake"), { say: "no", reason: "No snakes." })
     // Nothing in this one is fit to show.
     await send("ann", "door", "Elm St")
-    await read({ ideas: [{ said: "Elm St", kind: "idea", board: null, same: 0 }] })
+    await read({ ideas: [{ said: "Elm St", kind: "idea", board: "", same: 0 }] })
     await say(ideaId("door"), { say: "no", reason: "No doors." })
     await send("ann", "brick")
     await read()
