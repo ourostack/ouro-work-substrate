@@ -8,6 +8,7 @@ import { checkWorkflow, issuesIn, startDeciding, type Fetch, type Issues } from 
 import { keepIssues } from "./issues"
 import { logEvent } from "./log"
 import { askModel } from "./model"
+import { tellPeople } from "./news"
 import { BadForm, read, type AiLike } from "./reader"
 import { keepStuck, STUCK_REPO } from "./stuck"
 
@@ -22,6 +23,8 @@ const IDEA_ID = /^[0-9A-Za-z][0-9A-Za-z.-]{15,63}$/
 const PHONE_ID = /^[A-Za-z0-9_-]{32,128}$/
 const VERSION = /^\d{1,6}(\.\d{1,6}){0,3}$/
 const MAX_FIND = 200
+/** Nobody can guess it, so whoever has it may send there. */
+const SEND_TO = /^[A-Za-z0-9_-]{32,200}$/
 /** How many ideas one alarm reads before it sets the next. */
 const READS = 20
 /** How long a run of the workflow has to pick up the idea it was started for before another is started, and how soon GitHub is asked again when it refuses. */
@@ -222,6 +225,7 @@ export class BoardHandler {
     await this.callAgents()
     const repo = this.buildsIn()
     if (repo !== null) await keepIssues(this.board, () => this.issues(repo), this.now)
+    await tellPeople(this.board, this.newsGoesTo(), this.fetcher, this.now)
     // Last, so what the above has just sorted out isn't stuck.
     await keepStuck(this.board, this.board.app ?? "", repo, () => this.issues(STUCK_REPO), this.now)
     await this.wake()
@@ -237,6 +241,12 @@ export class BoardHandler {
     const { app } = this.board
     const config = app === null ? undefined : this.boards[app]
     return config?.builds ? config.repo : null
+  }
+
+  /** Where the app takes its people's news, or null when it doesn't. */
+  private newsGoesTo(): string | null {
+    const { app } = this.board
+    return (app === null ? undefined : this.boards[app]?.news) ?? null
   }
 
   /** Starts the workflow when something nobody has is waiting. Each run takes whatever's waiting, so a few are enough. */
@@ -258,7 +268,7 @@ export class BoardHandler {
   }
 
   private async wake(): Promise<void> {
-    const due = [this.board.readAt(), this.board.goAheadAt(), this.board.letGoAt(), this.buildsIn() === null ? null : this.board.issuesAt(), this.board.stuckAt(this.buildsIn() !== null), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
+    const due = [this.board.readAt(), this.board.goAheadAt(), this.board.letGoAt(), this.buildsIn() === null ? null : this.board.issuesAt(), this.newsGoesTo() === null ? null : this.board.newsAt(), this.board.stuckAt(this.buildsIn() !== null), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
     if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 
@@ -318,6 +328,7 @@ export class BoardHandler {
     if (version !== null && !VERSION.test(version)) throw new BoardError(400, "bad_version", "version must look like 1.4 or 1.4.2")
     const viewer = { person: maybePerson, version }
     const { board } = this
+    if (maybePerson !== null && version !== null) board.phoneHas(maybePerson, version)
     const address = (picture: string) => `${url.origin}/v1/boards/${app}/pictures/${picture}.png`
     const done = () => Response.json({ ok: true })
     // One that fails half way leaves nothing changed.
@@ -342,6 +353,14 @@ export class BoardHandler {
       }
       if (what === "DELETE ideas") {
         write(() => board.forget(person()))
+        return done()
+      }
+      if (what === "PUT news") {
+        const { to } = await readJson(request)
+        if (to === null) board.noNews(person())
+        else if (typeof to !== "string" || !SEND_TO.test(to)) throw new BoardError(400, "bad_to", "to must be 32 to 200 letters, digits, - or _ that nobody can guess, or null to stop")
+        else if (this.newsGoesTo() === null) throw new BoardError(409, "no_news", "this app's server doesn't take news yet")
+        else write(() => board.sendNews(person(), to, version))
         return done()
       }
       if (what === "POST find") {

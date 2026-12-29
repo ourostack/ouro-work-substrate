@@ -12,7 +12,7 @@ Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service
 
 ## Add an app
 
-Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `builds` says whether a yes becomes an issue in its `repo`; the GitHub App Ouro Idea Boards has to be let into that repository first. `rehearsal` is for made-up ideas and has `builds` off, because the issues would be real: build screens against it.
+Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `builds` says whether a yes becomes an issue in its `repo`; the GitHub App Ouro Idea Boards has to be let into that repository first. `rehearsal` is for made-up ideas and has `builds` off, because the issues would be real: build screens against it. `news` is where on the app's own server its people's [notifications](#telling-people-on-their-phones) go; without it nobody is told on their phone.
 
 ## Contract (v1)
 
@@ -28,7 +28,8 @@ Put `?version=` with the app's version on every call, so an idea never reads as 
 | `POST /ideas/<id>/yes` | "Yes, that!" | that one of `yours` |
 | `PUT /ideas/<id>/words` `{words}` | Changes the words, and it goes round again | that one of `yours` |
 | `DELETE /ideas/<id>` | Takes it back | `{"ok": true}` |
-| `DELETE /ideas` | Deletes everything this phone sent, wanted, saw or reported | `{"ok": true}` |
+| `PUT /news` `{to}` | Sends this phone's [news](#telling-people-on-their-phones) to `to`, or to nobody when it's null | `{"ok": true}` |
+| `DELETE /ideas` | Deletes everything this phone sent, wanted, saw or reported, and stops its news | `{"ok": true}` |
 | `PUT /ideas/<id>/want` `{wanted}` | "I want this too", or undoes it | that one of `others`, or 404 when it has left the board |
 | `POST /ideas/<id>/report` | Hides it from this phone at once and records the report | `{"ok": true}` |
 | `POST /seen` `{ideas: [{id, state}]}` | The person has looked at these. `state` is the `state` or `place` that was on the screen, so an answer that never reached the phone stays news. | `{"ok": true}` |
@@ -68,12 +69,38 @@ A refusal is `{"ok": false, "code", "error"}`:
 | 403 | `stopped` | Sending, once whoever holds this phone was stopped for something cruel or a threat |
 | 404 | `not_found` | No such board, idea or picture, or it isn't this phone's |
 | 409 | `answered` | Changing an idea that has its answer. Send a new one. |
+| 409 | `no_news` | Turning on news for an app whose server doesn't take it yet |
 | 409 | `not_asked` | "Yes, that!" when nothing was asked |
 | 409 | `yours` | Reporting their own idea |
 | 410 | `taken_back` | Sending an idea again after taking it back |
 | 413 | `too_big` | A body over 2,000,000 bytes |
 
 Words can be 2,000 characters, and a photo 1,900,000 characters of base64.
+
+## Telling people on their phones
+
+The app's own server sends the notification, because it already knows its people's phones. The board tells it only that a phone has news. It never says about which idea, because anybody can read the board, so that would give away who sent what.
+
+1. The app's server makes up a random address for each installed copy of the app, 32 to 200 letters, digits, `-` or `_`, and remembers which phone it's for.
+2. The app gives it to the board with `PUT /news {"to": "<address>"}`. Do this only for somebody who already gets the app's notifications and hasn't turned these off, or who taps "Tell me on my phone":
+   - straight after they first send or want something, because until then the phone has no id
+   - then at every launch, with `?version=` and after `POST /seen` for anything already on the screen, because that's how the board learns the phone has the version an idea is in
+   - with `null` when they turn these off
+
+   After `DELETE /ideas`, don't call it again until they next send or want something. A 409 `no_news` means the app's server doesn't take news yet, as with `rehearsal`: carry on without.
+3. When there's news they haven't seen in the app, the board sends `POST` to the app's `news` address with `{"to", "kind", "update"}`, usually within seconds. The server writes the words and sends the notification, and a tap opens the board, which marks what's new.
+
+| `kind` | Who gets it | When |
+| --- | --- | --- |
+| `answer` | Whoever sent it | It's a yes, a question ("is that it?"), a no, or kept off the board |
+| `answer` | Whoever only wanted it | It was a yes and has become a no. So the words can't say "your idea" |
+| `in` | Both | It's in: once their phone's `version` has it, or a day after the release. `update` is true when they need the new version first |
+
+Several at once come as one `answer` and one `in`.
+
+The server answers 2xx once it has taken it, and 410 when the address is no good any more, which makes the board forget it. After anything else, or 10 seconds, the board tries that person again after a minute, then waits longer each time, up to 10 minutes. The same news can come twice when a reply is lost, so send each `kind` with a collapse id of its own.
+
+Whoever knows an address can send to that phone, so keep it out of logs. All they can send is "there's news": the words are the server's own.
 
 ## How an idea is read
 
@@ -161,14 +188,15 @@ The board opens an issue here, in ourostack/ouro-work-substrate, where our agent
 | Kind | When |
 | --- | --- |
 | Answers | An idea or a report has waited an hour |
+| Notifications | An app's server hasn't taken somebody's news for an hour |
 | Building | A yes has had no issue for an hour, yeses are waiting and none has been built for a day, or one has been with somebody for a week |
 | Came back | Straight away, when an issue is closed without building it or an idea didn't work in the app twice, until that issue is reopened or the yes is turned down |
 | The owner | Straight away, when something is left to the owner. Whoever takes it looks up what the owner has said, and asks them about the rest |
 
 An open issue is brought up to date every hour, so another of the same kind is on it within the hour.
 
-A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only the first kind counts there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
+A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only answers and notifications count there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
 
 ## What isn't here yet
 
-Phone notifications and the drawings come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+The drawings come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
