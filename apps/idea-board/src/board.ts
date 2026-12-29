@@ -658,10 +658,10 @@ export class Board {
     return found ?? null
   }
 
-  /** It didn't work in the app, twice, so it's waiting for somebody again. Nobody was told it's in. */
-  goBack(id: string, key: string, reopened: number): void {
-    this.advance(id, "building", "idea")
+  /** It didn't work in the app, twice, or won't be built, so it's among the ideas again. Nobody was told it's in. */
+  goBack(id: string, key: string, reopened: number): boolean {
     this.sql.exec("INSERT OR REPLACE INTO tries (key, reopened) VALUES (?, ?)", key, reopened)
+    return this.advance(id, "building", "idea")
   }
 
   /** Issues nobody has taken whose number of people is out of date. */

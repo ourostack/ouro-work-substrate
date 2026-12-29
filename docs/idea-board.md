@@ -146,12 +146,12 @@ An idea is in once somebody has seen it working in the app people have. A merged
 | The line | What the app does |
 |---|---|
 | `Seen working in 1.42 at wheel.brick, the brick` | Tells people whose copy is 1.42 or newer, and everybody after a day. It opens at `IdeasSpot("wheel.brick")`, and "New: the brick" shows there |
-| `Seen working in 1.42` | The same, with nowhere to open |
+| `Seen working in 1.42` | The same, with nowhere to open. A build number in brackets after the version is fine |
 | `Seen working everywhere` | Tells everybody at once. This is for a website |
 
-It counts when the issue is closed as completed and the comment is by an owner, member or collaborator of the repository, since the issue was last reopened. A name with a link, an address or a phone number in it is left out.
+It counts when it's the last line of a comment, by somebody who can change the repository, since the issue was last reopened. An issue that's still open is closed as completed. A name that's longer than 60 characters, or has a link, an address or a phone number in it, is left out and there's nowhere to open. When a line starts right but can't be read, the Worker logs `line_unread`.
 
-If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, nobody is assigned any more, and the Worker logs `idea_back`. Nobody was told it was in.
+If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, nobody is assigned any more, and the Worker logs `idea_back`. Nobody was told it was in. The same happens when somebody closes the issue without building it.
 
 ## What isn't here yet
 
