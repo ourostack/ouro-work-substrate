@@ -664,6 +664,11 @@ export class Board {
     return this.advance(id, "building", "idea")
   }
 
+  /** Nobody has it any more, so it's waiting to be built again. */
+  putDown(id: string): void {
+    this.advance(id, "building", "idea")
+  }
+
   /** Issues nobody has taken whose number of people is out of date. */
   miscounted(): { key: string; number: number; people: number }[] {
     const issues = [...this.sql.exec("SELECT key, number, people, idea FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL AND counted_at <= ?", this.now() - RECOUNT_MS)] as { key: string; number: number; people: number | null; idea: string }[]

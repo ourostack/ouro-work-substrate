@@ -1316,21 +1316,25 @@ describe("a yes becomes an issue", () => {
     await it.want("bob", "brick")
     await it.read()
     const hub = onGitHub(it)
-    expect(hub.issue.body).toContain("`Seen working in <version> at <spot>, <name>`")
+    expect(hub.issue.body).toContain("`Seen working in <version> at <spot>, \"<name>\"`")
     hub.close()
     await hub.later()
     expect((await it.page("bob")).others).toMatchObject([{ place: "building" }])
-    hub.comment("Seen working in 1.4 at wheel.brick, the brick", "stranger")
+    hub.comment("Seen working in 1.4 at wheel.brick, \"the brick\"", "stranger")
     hub.comment("Seen working everywhere", null)
     hub.comment("Seen working everywhere", "gone")
     hub.comment(null)
     // Copied out of the issue, or quoted before what they have to say.
-    hub.comment("Seen working in <version> at <spot>, <name>")
+    hub.comment("Seen working in <version> at <spot>, \"<name>\"")
+    hub.comment("Once it ships, end with:\n```\nSeen working in 1.4\n```")
+    hub.comment("It crashed.\n<!-- a note\nSeen working in 1.4\n-->")
+    // A doubt isn't a yes, wherever it's put.
+    for (const doubt of [" at first, but it broke after a relaunch", " at first", " at wheel.brick, but not on my iPad", " at wheel.brick, \"the brick\", once the flag is on", " ".repeat(400)]) hub.comment(`Seen working in 1.4${doubt}`)
     hub.comment("> Seen working in 1.4\n\nSeen working in 1.4\n\nThat's what I'll write once it's out.")
     hub.comment("It isn't out yet. I'll say when it's Seen working in 1.4.")
     await hub.later()
     expect((await it.page("bob", "?version=1.4")).others).toMatchObject([{ place: "building" }])
-    hub.comment("Tried 1.3 and 1.4.2 on a phone.\r\n\r\n`Seen working in 1.4.2 at wheel.brick, the brick`\r\n\r\n<!-- a note -->\r\n")
+    hub.comment("Tried 1.3 and 1.4.2 on a phone.\r\n\r\n`Seen working in 1.4.2 at wheel.brick, \"the brick\"`\r\n\r\n<!--\r\na note\r\n-->\r\n")
     await hub.later()
     expect(await stateOf(it, "ann")).toBe("yes")
     expect((await it.page("ann", "?version=1.4.2")).yours).toMatchObject([{ state: "in", spot: "wheel.brick", unseen: true }])
@@ -1343,7 +1347,7 @@ describe("a yes becomes an issue", () => {
 
   it("takes nowhere to open, a website, and a name that would send people somewhere", async () => {
     const it = building()
-    for (const [name, said] of [["one", "Seen working in v2.0."], ["two", "Seen working everywhere"], ["three", "seen working everywhere at wheel.hat, see evil.example @me"], ["four", "Seen working in 1.9 (1234) at wheel.hat."], ["five", `Seen working in 1.9 at wheel.hat, ${"long ".repeat(20)}`]] as const) {
+    for (const [name, said] of [["one", "Seen working in v2.0."], ["two", "Seen working everywhere"], ["three", "seen working everywhere at wheel.hat, “see evil.example @me”"], ["four", "Seen working in 1.9 (1234)."], ["five", `Seen working in 1.9 at wheel.hat, "${"long ".repeat(20)}"`]] as const) {
       await it.yes(name, name)
       await it.read()
       const hub = onGitHub(it, it.issues.length)
@@ -1402,12 +1406,37 @@ describe("a yes becomes an issue", () => {
     hub.close("not_planned")
     await hub.later()
     expect(await place()).toBe("idea")
+    expect(hub.issue.assignees).toEqual([])
     hub.comment("Not this month")
     await hub.later()
     expect(await place()).toBe("idea")
+    // Reopening it is a fresh start, so it can still fail once.
+    hub.reopen()
+    await hub.later()
+    expect(await place()).toBe("idea")
+    hub.issue.assignees.push("another")
+    hub.close()
+    await hub.later()
     hub.reopen()
     await hub.later()
     expect(await place()).toBe("building")
+    expect(hub.issue.assignees).toEqual(["another"])
+    // Whoever has it gives it up.
+    hub.issue.assignees.pop()
+    hub.comment("I can't get to this")
+    await hub.later()
+    expect(await place()).toBe("idea")
+  })
+
+  it("asks GitHub about each person once, and only about a few", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    for (let i = 0; i < 30; i++) hub.comment("Seen working everywhere", `stranger${i % 15}`)
+    await hub.later()
+    expect(it.calls.filter(({ path }) => path.includes("/collaborators/"))).toHaveLength(10)
+    expect(await stateOf(it, "ann")).toBe("yes")
   })
 
   it("takes the line on an issue that's still open, and closes it", async () => {
