@@ -47,6 +47,8 @@ test("a form that can't be trusted is refused", () => {
     { answer: "yes" },
     form(dot, { says: "x".repeat(141) }),
     form(dot, { says: "See https://example.com" }),
+    form(dot, { says: "A reminder dated 2026-12-30" }),
+    form(dot, { says: "A box where you type name@home" }),
     form(dot, { page: "constructor" }),
     form(dot, { marks: Array(41).fill(dot) }),
     form({ do: "oval", box: [90, 10, 20, 20] }),

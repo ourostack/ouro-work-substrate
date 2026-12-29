@@ -144,12 +144,17 @@ async function drawOne(deps: Deps, at: string, round: number, drawing: Promise<P
   } catch (error) {
     deps.log(`One couldn't be drawn: ${(error as Error).message}`)
   }
-  try {
-    await got(deps, "POST", `${at}/drawing`, drawn === null ? { round, none: true } : { round, screen: drawn.screen.toString("base64"), alone: drawn.alone.toString("base64"), says: drawn.says })
-    deps.log(drawn === null ? "One goes without a drawing" : "One has its drawing")
-  } catch (error) {
-    // The board stops waiting by itself after an hour.
-    deps.log(`A drawing couldn't be handed over: ${(error as Error).message}`)
+  const none = { round, none: true }
+  const picture = drawn && { round, screen: drawn.screen.toString("base64"), alone: drawn.alone.toString("base64"), says: drawn.says }
+  // Twice, because a connection can drop. If the board won't have it, it's told not to wait; if even that fails, it stops by itself after an hour.
+  for (const body of picture ? [picture, picture, none] : [none, none]) {
+    try {
+      await got(deps, "POST", `${at}/drawing`, body)
+      deps.log(body === none ? "One goes without a drawing" : "One has its drawing")
+      return
+    } catch (error) {
+      deps.log(`A drawing couldn't be handed over: ${(error as Error).message}`)
+    }
   }
 }
 

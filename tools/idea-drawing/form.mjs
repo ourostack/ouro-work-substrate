@@ -55,7 +55,7 @@ export function check(form, pages) {
 
   const page = typeof form.page === "string" && Object.hasOwn(pages, form.page) ? pages[form.page] : undefined;
   if (!page) return [...wrong, `"page" isn't the name of a page`];
-  if (!short(form.says, limits.says)) say(`"says" isn't one line of ${limits.says} characters or fewer`);
+  if (!short(form.says, limits.says)) say(`"says" isn't one line of ${limits.says} characters or fewer, with no link, address, phone number or full date`);
   if (!Array.isArray(form.marks) || !form.marks.length || form.marks.length > limits.marks) return [...wrong, `it needs 1 to ${limits.marks} marks`];
 
   const [width, height] = page.size;
@@ -82,7 +82,9 @@ export function check(form, pages) {
 
 const apart = (a, b) => Math.hypot(...[0, 1].map((i) => Math.max(0, b[i] - a[i] - a[i + 2], a[i] - b[i] - b[i + 2])));
 
-const short = (s, most) => typeof s === "string" && s.trim().length > 0 && s.length <= most && !/[\n\r]|https?:|www\./i.test(s);
+// The board's own rule (CONTACT in apps/idea-board/src/agents.ts), kept here so the model can put it right.
+const contact = /https?:|www\.|@|\d[\d\s().-]{5,}\d/iu;
+const short = (s, most) => typeof s === "string" && s.trim().length > 0 && s.length <= most && !/[\n\r]/.test(s) && !contact.test(s);
 
 export function read(reply) {
   try {

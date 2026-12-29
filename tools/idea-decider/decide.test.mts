@@ -88,6 +88,24 @@ test("answers in words first, then draws from the job alone, and the next idea d
   assert.doesNotMatch(log.join("\n"), /brick/)
 })
 
+test("hands a drawing over again after a dropped connection, and tells the board not to wait for one it won't have", async () => {
+  for (const [replies, sent] of [[[0, 200], [false, false]], [[400, 400, 200], [false, false, true]]] as const) {
+    const { deps } = setup([idea("one")], [yes()])
+    deps.drawer = async () => async () => PICTURE
+    const { call } = deps
+    const none: boolean[] = []
+    deps.call = async (method, path, body) => {
+      if (!path.endsWith("/drawing")) return call(method, path, body)
+      const status = replies[none.length]!
+      none.push("none" in (body as object))
+      if (status === 0) throw new TypeError("fetch failed")
+      return { status, json: async () => ({ done: true }), bytes: async () => new Uint8Array() }
+    }
+    assert.equal(await decideAll(deps), 0)
+    assert.deepEqual(none, sent)
+  }
+})
+
 test("tells the board when there's no drawing after all, and promises none it can't make", async () => {
   const { deps, answers } = setup([idea("one"), idea("two"), idea("three"), idea("four")], [yes(), yes(), yes({ bug: true }), yes({ ask: false })])
   let first = true
