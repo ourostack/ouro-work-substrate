@@ -5,7 +5,7 @@ import type { Fetch } from "./github"
 import { logEvent } from "./log"
 
 /** Cloudflare lets one alarm make only so many requests, and six at a time. The next alarm has the rest. */
-const AT_MOST = 42
+const GROUPS = 7
 const AT_ONCE = 6
 const PATIENCE_MS = 10 * 1000
 
@@ -22,21 +22,25 @@ async function tell(board: Board, url: string, news: News, fetcher: Fetch): Prom
     else throw new Error(String(response.status))
     return null
   } catch (error) {
-    board.untaken(person)
+    board.untaken(news)
     return String(error)
   }
 }
 
 /** Sends what's due. A reply can be lost, so the same news can come twice. `url` is null for an app that doesn't take any. */
 export async function tellPeople(board: Board, url: string | null, fetcher: Fetch, now: () => number): Promise<void> {
-  const due = url === null ? [] : board.news().due
-  board.onlyFailing(new Set(due.map(({ person }) => person)))
-  const ready = due.filter(({ nextAt }) => nextAt <= now()).slice(0, AT_MOST)
+  const listed = () => url === null ? [] : board.news().due
+  board.onlyFailing(new Set(listed().map(({ person }) => person)))
   const failed: string[] = []
-  for (let i = 0; i < ready.length; i += AT_ONCE) {
-    const answers = await Promise.all(ready.slice(i, i + AT_ONCE).map((news) => tell(board, url!, news, fetcher)))
+  let tried = 0
+  for (let group = 0; group < GROUPS; group++) {
+    // Listed again each time, because a group can take a while and somebody may have looked, or turned this off, meanwhile.
+    const ready = listed().filter(({ nextAt }) => nextAt <= now()).slice(0, AT_ONCE)
+    if (ready.length === 0) break
+    tried += ready.length
+    const answers = await Promise.all(ready.map((news) => tell(board, url!, news, fetcher)))
     failed.push(...answers.filter((why) => why !== null))
   }
-  if (ready.length > failed.length) logEvent({ component: "idea-board", event: "news", message: "told an app's server who has news", meta: { app: board.app, sent: ready.length - failed.length } })
+  if (tried > failed.length) logEvent({ component: "idea-board", event: "news", message: "told an app's server who has news", meta: { app: board.app, sent: tried - failed.length } })
   if (failed.length > 0) logEvent({ level: "error", component: "idea-board", event: "news_failed", message: "an app's server didn't take somebody's news", meta: { app: board.app, failed: failed.length, reason: failed[0] } })
 }

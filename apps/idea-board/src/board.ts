@@ -790,7 +790,9 @@ export class Board {
   sendNews(person: string, to: string, version: string | null): void {
     // The app was put on again, so whoever this phone was before isn't there to hear.
     this.sql.exec("DELETE FROM news WHERE send_to = ? AND person <> ?", to, person)
-    this.sql.exec("INSERT INTO news (person, send_to, version) VALUES (?, ?, ?) ON CONFLICT (person) DO UPDATE SET send_to = excluded.send_to, version = excluded.version", person, to, version)
+    // A new address owes nothing to how the old one went.
+    this.sql.exec("DELETE FROM news WHERE person = ? AND send_to <> ?", person, to)
+    this.sql.exec("INSERT INTO news (person, send_to, version) VALUES (?, ?, ?) ON CONFLICT (person) DO UPDATE SET version = excluded.version", person, to, version)
   }
 
   /** They don't want it any more, or `to` leads nowhere now. */
@@ -846,9 +848,9 @@ export class Board {
   }
 
   /** It didn't. The wait doubles, from a minute to ten. */
-  untaken(person: string): void {
+  untaken({ person, to }: News): void {
     const now = this.now()
-    this.sql.exec("UPDATE news SET failing_at = COALESCE(failing_at, ?), next_at = ? + MIN(MAX(? - COALESCE(failing_at, ?), 60000), 600000) WHERE person = ?", now, now, now, now, person)
+    this.sql.exec("UPDATE news SET failing_at = COALESCE(failing_at, ?), next_at = ? + MIN(MAX(? - COALESCE(failing_at, ?), 60000), 600000) WHERE person = ? AND send_to = ?", now, now, now, now, person, to)
   }
 
   /** Nothing is failing for anybody but these: what didn't get through may have been looked at in the app since. */

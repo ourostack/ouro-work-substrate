@@ -1897,6 +1897,10 @@ describe("telling people on their phones", () => {
     answer("more")
     await heard()
     expect(board.stuck(false)).toHaveLength(1)
+    // A new address is tried at once.
+    await tell("ann", "", TO("anna"))
+    expect(await heard()).toEqual([has("anna")])
+    expect(board.stuck(false)).toHaveLength(1)
     delete boards.rehearsal!.news
     expect(await heard()).toEqual([])
     expect(board.stuck(false)).toEqual([])
@@ -1905,15 +1909,21 @@ describe("telling people on their phones", () => {
   it("never lets those it can't reach hold up the others", async () => {
     const { board, send, server, heard } = told()
     await send("ann", "brick")
-    for (let i = 0; i < 43; i++) {
+    for (let i = 0; i < 44; i++) {
       const id = ideaId(`n${i}`)
       board.send(id, personFor(`${i}`), "a brick", null)
       board.answer(id, 1, YES)
       board.sendNews(personFor(`${i}`), TO(`${i}`), null)
     }
-    server.answer = () => new Response(null, { status: 500 })
+    // One of those in a later group turns it off while the first is on its way.
+    const last = board.news().due.at(-1)!
+    server.answer = () => {
+      board.noNews(last.person)
+      return new Response(null, { status: 500 })
+    }
     const first = await heard()
     expect(first).toHaveLength(42)
+    expect(first).not.toContainEqual(expect.objectContaining({ to: last.to }))
     const second = await heard()
     expect(second).toHaveLength(1)
     expect(first).not.toContainEqual(second[0])

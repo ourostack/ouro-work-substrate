@@ -84,7 +84,7 @@ The app's own server sends the notification, because it already knows its people
 1. The app's server makes up a random address for each installed copy of the app, 32 to 200 letters, digits, `-` or `_`, and remembers which phone it's for.
 2. The app gives it to the board with `PUT /news {"to": "<address>"}`. Do this only for somebody who already gets the app's notifications and hasn't turned these off, or who taps "Tell me on my phone":
    - straight after they first send or want something, because until then the phone has no id
-   - then at every launch, with `?version=`, because that's how the board learns the phone has the version an idea is in
+   - then at every launch, with `?version=` and after `POST /seen` for anything already on the screen, because that's how the board learns the phone has the version an idea is in
    - with `null` when they turn these off
 
    After `DELETE /ideas`, don't call it again until they next send or want something. A 409 `no_news` means the app's server doesn't take news yet, as with `rehearsal`: carry on without.
