@@ -115,7 +115,7 @@ export async function keepIssues(board: Board, issues: () => Promise<Issues>, no
         const found = idea.key === null ? null : await hub.find(markerOf(key), idea.begun! - OVERLAP_MS)
         // Kept before asking, so a reply that never comes still leaves something to look for.
         if (found === null && !board.opening(idea.id, key)) return
-        const number = found ?? await hub.open(idea.job.title, bodyOf(board.app ?? "", idea, key))
+        const number = found ?? await hub.open(idea.job.title, bodyOf(board.app!, idea, key))
         // One that was found says how many waited when it was opened, which may have changed.
         board.opened(key, number, found === null ? idea.people : null)
         logEvent({ component: "idea-board", event: "issue_opened", message: "a yes went to be built", meta: { issue: number } })
