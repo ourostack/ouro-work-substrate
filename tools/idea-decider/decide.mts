@@ -3,6 +3,8 @@
 //
 // Its log is public. Nothing a person wrote, and nothing the agent said, may go in it or in an error.
 
+import type { Pictured } from "../idea-drawing/idea-drawing.mts"
+
 export interface Waiting {
   id: string
   round: number
@@ -32,6 +34,8 @@ export interface Deps {
   call(method: "GET" | "POST", path: string, body?: unknown): Promise<{ status: number; json(): Promise<any>; bytes(): Promise<Uint8Array> }>
   /** Asks the agent, in a folder holding the app's code, and gives back what it said. It has `ms` to say it. */
   ask(board: Board, prompt: string, photo: Uint8Array | null, ms: number): Promise<string>
+  /** Something that draws an idea on the app's pages, or null when the app has none saved. What it draws is null when there's no drawing worth showing. */
+  drawer(board: Board): Promise<((idea: string, ms: number) => Promise<Pictured | null>) | null>
   /** What no answer may hold. */
   secrets: string[]
   log(line: string): void
@@ -46,6 +50,11 @@ const ASK_MS = 8 * 60 * 1000
 const IDEA_MS = 18 * 60 * 1000
 /** No new idea is started after this, so the last one ends before the job is stopped. */
 const LAST_START_MS = 35 * 60 * 1000
+
+/** All drawing ends by then, a little before the job is stopped. */
+const DRAWN_BY_MS = 57 * 60 * 1000
+/** One drawing usually takes a few minutes. */
+const DRAWING_MS = 15 * 60 * 1000
 
 /** The first complete JSON object in what an agent said, whatever it put around it. */
 export function answerIn(said: string): Record<string, unknown> | null {
@@ -127,8 +136,40 @@ async function got(deps: Deps, method: "GET" | "POST", path: string, body?: unkn
   return reply
 }
 
+/** Draws a yes that has its answer already, or tells the board there'll be no drawing, so nobody waits for one. */
+async function drawOne(deps: Deps, at: string, round: number, drawing: Promise<Pictured | null>): Promise<void> {
+  let drawn: Pictured | null = null
+  try {
+    drawn = await drawing
+  } catch (error) {
+    deps.log(`One couldn't be drawn: ${(error as Error).message}`)
+  }
+  try {
+    await got(deps, "POST", `${at}/drawing`, drawn === null ? { round, none: true } : { round, screen: drawn.screen.toString("base64"), alone: drawn.alone.toString("base64"), says: drawn.says })
+    deps.log(drawn === null ? "One goes without a drawing" : "One has its drawing")
+  } catch (error) {
+    // The board stops waiting by itself after an hour.
+    deps.log(`A drawing couldn't be handed over: ${(error as Error).message}`)
+  }
+}
+
+async function drawerFor(deps: Deps, board: Board) {
+  try {
+    return await deps.drawer(board)
+  } catch (error) {
+    deps.log(`An app's pages couldn't be fetched: ${(error as Error).message}`)
+    return null
+  }
+}
+
+/** From the job alone, because the drawing goes in a public issue and the line may repeat the person's words. */
+const toDraw = ({ title, body }: { title: string; body: string }) => `${title}\n\n${body}`
+
+/** Only a yes that's asked about has a line to go under a drawing, and something broken looks the way it should already. */
+const canDraw = (given: Record<string, unknown>) => given.say === "yes" && given.ask === true && given.bug === false && typeof given.line === "string"
+
 /** Answers one. False when no answer of the agent's would do, and it goes round again later. */
-async function answer(deps: Deps, board: Board, next: Waiting, beside: Given["beside"]): Promise<boolean> {
+async function answer(deps: Deps, board: Board, next: Waiting, beside: Given["beside"], drawings: Promise<void>[], drawnBy: number): Promise<boolean> {
   const at = `/${board.app}/ideas/${next.id}`
   const by = deps.now() + IDEA_MS
   // Nobody on the board sees the photo, so it's no part of what was reported.
@@ -142,8 +183,14 @@ async function answer(deps: Deps, board: Board, next: Waiting, beside: Given["be
       continue
     }
     if (deps.secrets.some((secret) => JSON.stringify(given).includes(secret))) throw new Error("an answer held a secret")
-    const reply = await deps.call("POST", `${at}/answer`, { ...given, for: next.for, round: next.round })
-    if (reply.status === 200) return true
+    const draw = next.for === "answer" && canDraw(given) ? await drawerFor(deps, board) : null
+    const reply = await deps.call("POST", `${at}/answer`, { ...given, for: next.for, round: next.round, drawing: draw !== null })
+    if (reply.status === 200) {
+      // The words are there already, so the next idea gets its answer while this one is drawn.
+      const { done } = await reply.json()
+      if (draw !== null && done) drawings.push(drawOne(deps, at, next.round, draw(toDraw(given.job as { title: string; body: string }), Math.min(DRAWING_MS, Math.max(0, drawnBy - deps.now())))))
+      return true
+    }
     const { code, error } = await reply.json()
     if (reply.status !== 400 && reply.status !== 409) throw new Error(`the board answered ${reply.status} ${code}`)
     deps.log(`An answer was refused: ${code}`)
@@ -155,6 +202,8 @@ async function answer(deps: Deps, board: Board, next: Waiting, beside: Given["be
 /** Answers everything nobody else has. Gives back how many it couldn't. */
 export async function decideAll(deps: Deps): Promise<number> {
   const until = deps.now() + LAST_START_MS
+  const drawnBy = deps.now() + DRAWN_BY_MS
+  const drawings: Promise<void>[] = []
   let answered = 0
   let left = 0
   const { boards } = await (await got(deps, "GET", "")).json() as { boards: Board[] }
@@ -171,7 +220,7 @@ export async function decideAll(deps: Deps): Promise<number> {
       const { next, beside } = given
       if (next === null) break
       try {
-        if (await answer(deps, board, next, beside)) answered++
+        if (await answer(deps, board, next, beside, drawings, drawnBy)) answered++
         else left++
       } catch (error) {
         left++
@@ -179,6 +228,7 @@ export async function decideAll(deps: Deps): Promise<number> {
       }
     }
   }
+  await Promise.all(drawings)
   deps.log(`Answered ${answered}, couldn't answer ${left}`)
   return left
 }

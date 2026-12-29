@@ -4,9 +4,12 @@
 import { spawn } from "node:child_process"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { drawIdea } from "../idea-drawing/idea-drawing.mts"
 import { decideAll, type Board } from "./decide.mts"
+import { drawingModel } from "./draw.mts"
 import { madeUp } from "./made-up.mts"
 import { openDoor } from "./model.mts"
+import { pagesOf } from "./pages.mts"
 
 const BOARDS = "https://ideas.ouro.bot/v1/agents/boards"
 /** Cloudflare runs it, and it's asked through the board. The ones the board will ask are in apps/idea-board/src/model.ts. */
@@ -45,10 +48,12 @@ function run(command: string, args: string[], options: { cwd?: string; env?: Rec
   })
 }
 
+const MODEL_URL = new URL("model/chat/completions", BOARDS).href
+
 /** Points Copilot's command line at the model. It signs in nowhere. */
 const provider: Record<string, string> = {
   COPILOT_OFFLINE: "true",
-  COPILOT_PROVIDER_BASE_URL: (await openDoor({ to: new URL("model/chat/completions", BOARDS).href, token, log: (line) => console.log(line) })).url,
+  COPILOT_PROVIDER_BASE_URL: (await openDoor({ to: MODEL_URL, token, log: (line) => console.log(line) })).url,
   COPILOT_PROVIDER_VISION: "true",
   COPILOT_PROVIDER_MAX_PROMPT_TOKENS: "110000",
   COPILOT_PROVIDER_MAX_OUTPUT_TOKENS: "16000",
@@ -63,6 +68,15 @@ async function folder({ app, repo }: Board): Promise<string> {
   await mkdir(work, { recursive: true })
   await run("git", ["clone", "--quiet", "--depth", "1", `https://github.com/${repo}.git`, at])
   return at
+}
+
+/** Each app's saved pages, fetched once, into a folder the agent can't read. */
+const pages = new Map<string, ReturnType<typeof pagesOf>>()
+
+async function drawer({ app, repo }: Board) {
+  if (!pages.has(app)) pages.set(app, pagesOf(repo, join(needed("PAGES_DIR"), app), needed("GITHUB_TOKEN")))
+  const saved = await pages.get(app)!
+  return saved && ((idea: string, ms: number) => drawIdea({ ask: drawingModel({ url: MODEL_URL, token, signal: AbortSignal.timeout(ms) }), log }, idea, saved))
 }
 
 async function ask(board: Board, prompt: string, photo: Uint8Array | null, ms: number): Promise<string> {
@@ -86,14 +100,16 @@ async function copilotIn(cwd: string, prompt: string, photo: Uint8Array | null, 
   }
 }
 
+const log = (line: string) => console.log(line)
+
 // An agent that can't answer this can't answer anybody, so no idea is taken. Nobody's words are in it, so the log can say what went wrong.
 await mkdir(work, { recursive: true })
 await copilotIn(work, "Answer with the one word: ready", null, 2 * 60 * 1000, true)
 
-const log = (line: string) => console.log(line)
 const left = await decideAll({
   ask,
-  call: process.env.MADE_UP === "true" ? madeUp(log, Date.now) : async (method, path, body) => {
+  drawer,
+  call: process.env.MADE_UP === "true" ? madeUp(log, Date.now, needed("DRAWN_DIR")) : async (method, path, body) => {
     const response = await fetch(`${BOARDS}${path}`, {
       method, headers: { authorization: `Bearer ${await token()}`, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })

@@ -39,6 +39,8 @@ jobs:
           sudo install -d -o "$USER" -m 755 /srv/copilot
           cp tools/idea-decider/copilot/package*.json /srv/copilot/
           npm ci --prefix /srv/copilot --silent
+      - name: Install what draws
+        run: npm ci --workspace tools/idea-drawing --include-workspace-root=false --silent
       # The agent reads a stranger's words, so it runs as a user who can't see this job's files or what's in its environment.
       - name: Make the agent's user and folder
         run: |
@@ -51,5 +53,17 @@ jobs:
           AGENT_DIR: /srv/idea-agent
           COPILOT_BIN: /srv/copilot/node_modules/.bin/copilot
           MADE_UP: ${{ inputs.made_up }}
+          # Reads the pages our apps' own workflows saved, which are public.
+          GITHUB_TOKEN: ${{ github.token }}
+          PAGES_DIR: ${{ runner.temp }}/pages
+          DRAWN_DIR: ${{ runner.temp }}/drawn
           DECIDER_MODEL: ${{ inputs.model }}
         run: node tools/idea-decider/main.mts
+      - name: Keep the made-up drawings
+        if: ${{ inputs.made_up }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: made-up-drawings
+          path: ${{ runner.temp }}/drawn
+          if-no-files-found: ignore
+          retention-days: 14

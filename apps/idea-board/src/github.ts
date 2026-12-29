@@ -15,7 +15,8 @@ const ISSUER = "https://token.actions.githubusercontent.com"
 const LOGIN = "ouro-idea-boards[bot]"
 /** The most issues GitHub lists at once. */
 const LISTED = 100
-const AUDIENCE = "https://ideas.ouro.bot"
+/** Where the board is, which GitHub's tokens for it name too. */
+export const ADDRESS = "https://ideas.ouro.bot"
 /** GitHub's clock and ours can differ this much. */
 const SKEW_S = 60
 /** The least time between two looks at GitHub's keys, so tokens with made-up keys can't have us asking all day. */
@@ -165,7 +166,7 @@ export async function checkWorkflow(token: string, now: number, fetcher: Fetch):
   const { alg, kid } = decode(head)
   const claims = decode(body)
   const seconds = now / 1000
-  const right = alg === "RS256" && claims.iss === ISSUER && claims.aud === AUDIENCE && String(claims.repository_id) === REPO_ID &&
+  const right = alg === "RS256" && claims.iss === ISSUER && claims.aud === ADDRESS && String(claims.repository_id) === REPO_ID &&
     String(claims.workflow_ref).endsWith(`/.github/workflows/${WORKFLOW}@refs/heads/main`) && claims.ref === "refs/heads/main" &&
     Number(claims.exp) > seconds - SKEW_S && Number(claims.nbf) < seconds + SKEW_S
   if (!right) throw refused

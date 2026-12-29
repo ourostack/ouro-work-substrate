@@ -131,7 +131,7 @@ export interface Viewer {
 }
 
 export type Answer =
-  | { say: "yes"; words: string | null; line: string | null; ask: boolean; bug: boolean; job: Job }
+  | { say: "yes"; words: string | null; line: string | null; ask: boolean; bug: boolean; job: Job; drawing?: boolean }
   | { say: "no"; reason: string }
   | { say: "kept"; reason: string; stop?: boolean }
   | { say: "deciding"; job: Job }
@@ -146,6 +146,8 @@ export interface Job {
 export interface ToBuild {
   id: string
   job: Job
+  /** Its picture's name. */
+  drawing: string | null
   bug: boolean
   people: number
   /** Set once an issue was asked for and its number never came back. */
@@ -265,6 +267,8 @@ export class Board {
     // What a run was last started for, and when another may be.
     sql.exec("CREATE TABLE IF NOT EXISTS called (idea TEXT PRIMARY KEY, what TEXT NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS jobs (idea TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID")
+    // Yeses that are being drawn, and how long their notification and issue wait for that.
+    sql.exec("CREATE TABLE IF NOT EXISTS drawing (idea TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // The issue each yes became. With no idea, nobody wants it any more and it's to be closed.
     sql.exec("CREATE TABLE IF NOT EXISTS issues (key TEXT PRIMARY KEY, idea TEXT UNIQUE, begun INTEGER NOT NULL, number INTEGER, people INTEGER, counted_at INTEGER) WITHOUT ROWID")
@@ -494,6 +498,7 @@ export class Board {
       if (answer.ask && answer.line === null) throw new BoardError(400, "nothing_to_ask", "asking needs a line saying what would happen")
       this.sql.exec("UPDATE ideas SET board_words = ?, line = ?, reason = NULL, bug = ? WHERE id = ?", answer.words, answer.line, answer.bug ? 1 : 0, id)
       this.move(id, answer.ask ? "asked" : "idea")
+      if (answer.drawing) this.sql.exec("INSERT OR REPLACE INTO drawing (idea, until) VALUES (?, ?)", id, this.now() + HOUR_MS)
     } else {
       this.sql.exec("UPDATE ideas SET reason = ? WHERE id = ?", answer.say === "deciding" ? null : answer.reason, id)
       this.move(id, answer.say)
@@ -622,14 +627,22 @@ export class Board {
     return true
   }
 
-  draw(id: string, round: number, drawing: Drawing): boolean {
+  /** Puts a yes's drawing up, or with none, stops waiting for one. */
+  draw(id: string, round: number, drawing: Drawing | null): boolean {
     const row = this.rows("id = ? AND round = ? AND joined_to IS NULL", id, round)[0]
     if (!row || !["asked", "idea", "building"].includes(row.state)) return false
+    this.sql.exec("DELETE FROM drawing WHERE idea = ?", id)
+    if (drawing === null) return true
     this.rubOut(row)
     const name = randomUUID()
     for (const which of ["screen", "alone"] as const) this.sql.exec("INSERT INTO pictures (name, which, base64) VALUES (?, ?, ?)", name, which, drawing[which])
     this.sql.exec("UPDATE ideas SET drawing = ?, says = ? WHERE id = ?", name, drawing.says, id)
     return true
+  }
+
+  /** Until when each yes that's being drawn waits. */
+  private beingDrawn(): Map<string, number> {
+    return new Map(([...this.sql.exec("SELECT idea, until FROM drawing WHERE until > ?", this.now())] as { idea: string; until: number }[]).map(({ idea, until }) => [idea, until]))
   }
 
   building(id: string): boolean {
@@ -673,16 +686,17 @@ export class Board {
     if (name !== this.app) this.setFact("app", name)
   }
 
-  /** Yeses with no issue, those most people want first, then the oldest. */
+  /** Yeses with no issue that aren't being drawn, those most people want first, then the oldest. */
   toOpen(): ToBuild[] {
-    return this.unopened().filter(({ begun }) => begun === null || begun + APPEARS_MS <= this.now())
+    const drawn = this.beingDrawn()
+    return this.unopened().filter(({ id, begun }) => !drawn.has(id) && (begun === null || begun + APPEARS_MS <= this.now()))
       .sort((a, b) => b.people - a.people)
   }
 
   private unopened(): ToBuild[] {
     return this.rows("state = 'idea' AND joined_to IS NULL AND id IN (SELECT idea FROM jobs) AND id NOT IN (SELECT idea FROM issues WHERE number IS NOT NULL AND idea IS NOT NULL) ORDER BY moved_at, id").map((row) => {
       const [begun] = [...this.sql.exec("SELECT key, begun FROM issues WHERE idea = ?", row.id)] as { key: string; begun: number }[]
-      return { id: row.id, job: this.job(row.id)!, bug: row.bug === 1, people: this.people(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
+      return { id: row.id, job: this.job(row.id)!, drawing: row.drawing, bug: row.bug === 1, people: this.people(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
     })
   }
 
@@ -769,8 +783,9 @@ export class Board {
 
   /** When there's next something to do about issues, or null when there's nothing. */
   issuesAt(): number | null {
+    const drawn = this.beingDrawn()
     const due = [
-      ...this.unopened().map(({ begun }) => begun === null ? 0 : begun + APPEARS_MS),
+      ...this.unopened().map(({ id, begun }) => Math.max(drawn.get(id) ?? 0, begun === null ? 0 : begun + APPEARS_MS)),
       ...([...this.sql.exec("SELECT number, begun FROM issues WHERE idea IS NULL")] as { number: number | null; begun: number }[]).map(({ number, begun }) => number === null ? begun + APPEARS_MS : 0),
       ...([...this.sql.exec("SELECT 1 FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state IN ('idea', 'building') AND number IS NOT NULL LIMIT 1")].map(() => this.lookAt())),
     ]
@@ -805,7 +820,7 @@ export class Board {
     this.sql.exec("UPDATE news SET version = ? WHERE person = ? AND version IS NOT ?", version, person, version)
   }
 
-  /** What people who asked haven't been told or seen, and when each thing that isn't in their version yet counts as in. */
+  /** What people who asked haven't been told or seen, and when there's more: something counts as in for older versions, or has waited long enough for its drawing. */
   news(): { due: News[]; later: number[] } {
     const said = (state: string) => `CASE ${state} WHEN 'in' THEN 'in' WHEN 'no' THEN 'no' WHEN 'kept' THEN 'no' WHEN 'idea' THEN 'yes' WHEN 'building' THEN 'yes' WHEN 'asked' THEN 'yes' END`
     const waiting = [...this.sql.exec(`SELECT own.person AS person, own.idea AS id, own.round AS round, own.mine AS mine, root.id AS root, news.send_to AS send_to, news.version AS version, news.next_at AS next_at
@@ -817,6 +832,7 @@ export class Board {
       ORDER BY news.next_at, root.moved_at, own.idea`)] as { person: string; id: string; round: number; mine: number; root: string; send_to: string; version: string | null; next_at: number }[]
     const roots = new Map(waiting.map(({ root }) => [root, null as Row | null]))
     for (const id of roots.keys()) roots.set(id, this.rows("id = ?", id)[0]!)
+    const drawn = this.beingDrawn()
     const due = new Map<string, News>()
     const later: number[] = []
     for (const { person, id, round, mine, root: rootId, send_to: to, version, next_at: nextAt } of waiting) {
@@ -828,6 +844,11 @@ export class Board {
       if (state === "sent" || (mine === 0 && (state === "building" || this.ownsInto(id, person) || !this.canSee(root, person)))) continue
       const said: Said = state === "in" ? "in" : state === "no" || state === "kept" ? "no" : "yes"
       if (!this.isNews(id, person, state, mine === 1) || [...this.sql.exec("SELECT 1 FROM told WHERE idea = ? AND person = ? AND said = ?", id, person, said)].length > 0) continue
+      const until = said === "yes" ? drawn.get(rootId) : undefined
+      if (until !== undefined) {
+        later.push(until)
+        continue
+      }
       const kind = said === "in" ? "in" : "answer"
       const news = due.get(`${kind} ${person}`) ?? { person, to, kind, update: kind === "in", nextAt, ideas: [] }
       news.update &&= !this.has(root, viewer)
@@ -1188,7 +1209,7 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    for (const table of ["shown", "told", "forms", "jobs", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["shown", "told", "forms", "jobs", "handed", "called", "drawing"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.readSoon(id)
   }
 
@@ -1213,7 +1234,7 @@ export class Board {
         this.rubOut(row)
       } else this.handOver(row)
     }
-    for (const table of ["wants", "shown", "told", "reports", "looked", "jobs"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["wants", "shown", "told", "reports", "looked", "jobs", "drawing"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM ideas WHERE id = ?", id)
   }
 
@@ -1230,6 +1251,6 @@ export class Board {
         (SELECT state, line, drawing, says, reason, bug, moved_at, in_version, in_spot, in_name FROM ideas WHERE id = ?), joined_to = NULL WHERE id = ?`, row.id, heir.id,
     )
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", heir.id, row.id)
-    for (const table of ["jobs", "issues"]) this.sql.exec(`UPDATE ${table} SET idea = ? WHERE idea = ?`, heir.id, row.id)
+    for (const table of ["jobs", "issues", "drawing"]) this.sql.exec(`UPDATE ${table} SET idea = ? WHERE idea = ?`, heir.id, row.id)
   }
 }

@@ -7,6 +7,8 @@ const idea = (id: string, more: Partial<Waiting> = {}): Waiting => ({
   id, round: 2, for: "answer", people: 1, photo: false, form: [{ kind: "idea", said: "a purple walrus", board: "a purple walrus", same: null }], words: null, line: null, says: null, job: null, ...more,
 })
 
+const PICTURE = { screen: Buffer.from("screen"), alone: Buffer.from("alone"), says: "A brick" }
+
 /** A board holding `waiting`, an agent that says `says` in turn, and answers the board refuses with `refusals` in turn. */
 function setup(waiting: Waiting[], says: (string | Error)[], refusals: { status: number; code: string; error: string }[] = []) {
   const answers: { path: string; body: any }[] = []
@@ -29,6 +31,7 @@ function setup(waiting: Waiting[], says: (string | Error)[], refusals: { status:
       if (said instanceof Error) throw said
       return said
     },
+    drawer: async () => null,
     secrets: ["hush-hush"],
     log: (line) => { log.push(line) },
     now: () => time,
@@ -42,8 +45,8 @@ test("answers everything waiting, for the round it was given, with the picture t
   const { deps, answers, asked, log } = setup([idea("one", { photo: true }), idea("two", { for: "report", words: "a purple walrus" })], [`Here it is:\n${NO}\nDone.`, '{"say": "stays", "round": 9, "for": "owner"}'])
   assert.equal(await decideAll(deps), 0)
   assert.deepEqual(answers, [
-    { path: "/rehearsal/ideas/one/answer", body: { say: "no", reason: "It would get in the way.", for: "answer", round: 2 } },
-    { path: "/rehearsal/ideas/two/answer", body: { say: "stays", for: "report", round: 2 } },
+    { path: "/rehearsal/ideas/one/answer", body: { say: "no", reason: "It would get in the way.", for: "answer", round: 2, drawing: false } },
+    { path: "/rehearsal/ideas/two/answer", body: { say: "stays", for: "report", round: 2, drawing: false } },
   ])
   assert.equal(asked[0]!.photo!.length, 2)
   assert.equal(asked[1]!.photo, null)
@@ -60,6 +63,46 @@ test("a report is judged on what the board shows, without what was cut from it o
   assert.match(asked[0]!.prompt, /A walrus on the wheel/)
   assert.doesNotMatch(asked[0]!.prompt, /Jamie/)
   assert.equal(asked[0]!.photo, null)
+})
+
+const yes = (more: object = {}) => JSON.stringify({ say: "yes", words: null, line: "There'd be a brick.", ask: true, bug: false, job: { title: "A brick", body: "Put a brick on the wheel." }, ...more })
+
+test("answers in words first, then draws from the job alone, and the next idea doesn't wait for it", async () => {
+  const { deps, answers, log } = setup([idea("one"), idea("two")], [yes(), NO])
+  const drawn: string[] = []
+  let finish = () => {}
+  deps.drawer = async () => async (text) => {
+    drawn.push(text)
+    await new Promise<void>((resolve) => { finish = resolve })
+    return PICTURE
+  }
+  const { call } = deps
+  deps.call = async (method, path, body) => {
+    if (path.endsWith("/two/answer")) finish()
+    return call(method, path, body)
+  }
+  assert.equal(await decideAll(deps), 0)
+  assert.deepEqual(answers.map(({ path, body }) => [path, body.drawing]), [["/rehearsal/ideas/one/answer", true], ["/rehearsal/ideas/two/answer", false], ["/rehearsal/ideas/one/drawing", undefined]])
+  assert.deepEqual(answers[2]!.body, { round: 2, screen: PICTURE.screen.toString("base64"), alone: PICTURE.alone.toString("base64"), says: "A brick" })
+  assert.deepEqual(drawn, ["A brick\n\nPut a brick on the wheel."])
+  assert.doesNotMatch(log.join("\n"), /brick/)
+})
+
+test("tells the board when there's no drawing after all, and promises none it can't make", async () => {
+  const { deps, answers } = setup([idea("one"), idea("two"), idea("three"), idea("four")], [yes(), yes(), yes({ bug: true }), yes({ ask: false })])
+  let first = true
+  deps.drawer = async () => async () => {
+    if (!first) return null
+    first = false
+    throw new Error("the drawing model answered 502")
+  }
+  assert.equal(await decideAll(deps), 0)
+  assert.deepEqual(answers.filter(({ path }) => path.endsWith("/answer")).map(({ body }) => body.drawing), [true, true, false, false])
+  assert.deepEqual(answers.filter(({ path }) => path.endsWith("/drawing")).map(({ body }) => body), [{ round: 2, none: true }, { round: 2, none: true }])
+  const without = setup([idea("one")], [yes()])
+  without.deps.drawer = async () => { throw new Error("GitHub answered 503 when asked for an app's pages") }
+  assert.equal(await decideAll(without.deps), 0)
+  assert.equal(without.answers[0]!.body.drawing, false)
 })
 
 test("tells the agent why the board refused, and leaves the idea after three tries", async () => {

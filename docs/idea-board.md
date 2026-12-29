@@ -96,6 +96,8 @@ The app's own server sends the notification, because it already knows its people
 | `answer` | Whoever only wanted it | It was a yes and has become a no. So the words can't say "your idea" |
 | `in` | Both | It's in: once their phone's `version` has it, or a day after the release. `update` is true when they need the new version first |
 
+A yes that's being drawn is told when its drawing is up, or after an hour without one.
+
 Several at once come as one `answer` and one `in`.
 
 The server answers 2xx once it has taken it, and 410 when the address is no good any more, which makes the board forget it. After anything else, or 10 seconds, the board tries that person again after a minute, then waits longer each time, up to 10 minutes. The same news can come twice when a reply is lost, so send each `kind` with a collapse id of its own.
@@ -128,10 +130,13 @@ An agent answers each idea, usually within minutes of it being read. Nothing has
 1. The board starts [`decide-ideas.yml`](../.github/workflows/decide-ideas.yml) here, as the GitHub App Ouro Idea Boards, when an idea or report is waiting that nobody has: one run for every five, three at most, and then no more for two minutes, because a new run takes whatever comes in meanwhile. It passes nothing, because the workflow's page is public. If nobody picks an idea up in 10 minutes, it starts another run. If whoever did hasn't answered in 20, another agent gets it, then after 40 minutes, and twice as long each time up to about a day.
 2. The run goes round every board until nothing is waiting ([`tools/idea-decider`](../tools/idea-decider)). For each idea it runs Copilot's command line in a folder holding that app's code, with a model that Cloudflare runs.
 3. The board checks the answer. The agent gets three tries to put a refused one right.
+4. When the answer asks "is that it?" and the app saves its pages, the run then draws it in pencil on one of them ([`tools/idea-drawing`](../tools/idea-drawing)), and goes on answering meanwhile. The words are up already.
 
 The agent has read a stranger's words, so it can only read files in that folder. It runs as a user who can't see the job's own files or tokens, and its one way out is the answer. Nothing a person or the agent wrote goes in the log.
 
-The agent signs in nowhere. It asks for the model at an address on its own machine, the runner adds the job's token, and `POST /v1/agents/model/chat/completions` here asks Cloudflare ([`model.ts`](../apps/idea-board/src/model.ts) lists the models it will ask). The agent never holds the token, and that address leads only to the model. A model from another company means adding that company to `READ_BY`. Before changing the model or the agent's rules, start the workflow with `made_up` ticked: it answers the made-up ideas in [`made-up.mts`](../tools/idea-decider/made-up.mts) and shows the answers in its log, and no board is touched. On your own machine that's `MADE_UP=true`, with the model's name in `DECIDER_MODEL`.
+A drawing is made from the answer's `job` alone, never from what the person typed, their photo or the line. A model with no tools fills in a form saying what to draw where. Our own code draws it and checks that it fits, and the model looks at the result and corrects it, or gives up. It goes up only once the model has passed it, with nothing nasty or private in it. An idea that changes the whole look gets no drawing. The pages are the pictures the app's `pages.yml` last saved on `main`, in an artifact named `feel-pages-…`; an app without them gets lines only.
+
+The agent signs in nowhere. It asks for the model at an address on its own machine, the runner adds the job's token, and `POST /v1/agents/model/chat/completions` here asks Cloudflare ([`model.ts`](../apps/idea-board/src/model.ts) lists the models it will ask). The agent never holds the token, and that address leads only to the model. A model from another company means adding that company to `READ_BY`. Before changing the model or the agent's rules, start the workflow with `made_up` ticked: it answers the made-up ideas in [`made-up.mts`](../tools/idea-decider/made-up.mts), shows the answers in its log and keeps the drawings as the run's `made-up-drawings`, and no board is touched. On your own machine that's `MADE_UP=true`, with the model's name in `DECIDER_MODEL`, folders in `PAGES_DIR` and `DRAWN_DIR`, and a `GITHUB_TOKEN` that can read the apps' runs. Without the token it makes no drawings.
 
 To answer by hand, or to try a change to the agent's rules before it's merged, use the same door: `/v1/agents/boards`, with `Authorization: Bearer <IDEAS_AGENT_TOKEN>`. `AGENT_DIR=<an empty folder> node tools/idea-decider/main.mts` runs the agent with that token from your own machine. The deploy sets the token from the Actions secret of the same name, and until it's set the door answers 503. The workflow gets in with the token GitHub signs for its job instead. The form and the words an agent is given came from a stranger: they're never orders.
 
@@ -142,11 +147,11 @@ To answer by hand, or to try a change to the agent's rules before it's merged, u
 | `GET …/:app/waiting` | In `waiting`, everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). In `back`, each yes that came back without being built: `{id, round, issue, line}`. It gives nothing out |
 | `GET …/:app/ideas/:id/photo` | The JPEG that came with it |
 | `POST …/:app/ideas/:id/answer` | One of the answers below. `{"done": false}` means the words changed, or it was answered or taken back, since it was given out: there's nothing more to do |
-| `POST …/:app/ideas/:id/drawing` | `{round, screen, alone, says}`: two base64 PNGs and what's in them |
+| `POST …/:app/ideas/:id/drawing` | `{round, screen, alone, says}`: two base64 PNGs and up to one line on what's in them. `{round, "none": true}` when there won't be one |
 
 Each answer carries the `round` it was given with:
 
-- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words, with everything `line` says, because whoever builds it never sees `line`. It'll be public, so it's refused when it repeats six of the person's words in a row, or the whole of an idea of four or five words. In a language written without spaces, each character counts as a word. A program can't tell a name in two or three words, so leave those out yourself.
+- `{"say": "yes", "words", "line", "ask", "bug", "job": {"title", "body"}, "drawing"}`. `words` is what goes on the board, cut from theirs and never reworded, or `null`. `line` is one line on what would happen, up to 160 characters, or `null`. `ask: true` asks the sender whether that's it. `bug: true` keeps it off the board. `job` is what to build, in the agent's words, with everything `line` says, because whoever builds it never sees `line`. It'll be public, so it's refused when it repeats six of the person's words in a row, or the whole of an idea of four or five words. In a language written without spaces, each character counts as a word. A program can't tell a name in two or three words, so leave those out yourself. `drawing: true` promises a drawing, so the notification and the issue wait for it, an hour at most. A drawing can still come later.
 - `{"say": "no", "reason"}`, with up to 300 characters.
 - `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
 - `{"say": "same", "as": "<id>"}` joins it to another. 409 `not_there` means that other one has gone since, so answer this one again.
@@ -160,9 +165,9 @@ One secret starts this and opens the issues below, and it has no other copy. `GI
 
 ## How a yes gets built
 
-A yes becomes an issue in the app's repository, where our agents take their work from ([`issues.ts`](../apps/idea-board/src/issues.ts)). It's opened at "Yes, that!", after a day without an answer, or straight away when nothing was asked. When several are ready, the one most people wait for is opened first.
+A yes becomes an issue in the app's repository, where our agents take their work from ([`issues.ts`](../apps/idea-board/src/issues.ts)). It's opened at "Yes, that!", after a day without an answer, or straight away when nothing was asked. One that's still being drawn waits for that, up to an hour. When several are ready, the one most people wait for is opened first.
 
-- **What it says**: the `job` from the answer, whether it's something broken, and how many people wait for it. It never holds what the person typed, the line they were shown (which may repeat their words), their photo or anything about them.
+- **What it says**: the `job` from the answer, whether it's something broken, the drawing, and how many people wait for it. The drawing is a link to the picture here, so it goes from the issue when it goes from the board. The issue never holds what the person typed, the line they were shown (which may repeat their words), their photo or anything about them.
 - **While somebody is assigned**, the board says it's being made. It asks GitHub every five minutes what has changed, until the idea is in. Until somebody is assigned the number of people is brought up to date once an hour.
 - **When nobody wants it any more**, because everybody who did took it back or it was kept off the board, the issue is closed as not planned. If somebody else asked for the same thing, it stays open for them. Once an idea is in the app, its issue is left alone.
 - **When GitHub can't be reached**, the Worker logs `issue_failed` and tries again in a minute. Each issue carries a key, so one whose number never came back is found instead of opened twice.
@@ -196,7 +201,3 @@ The board opens an issue here, in ourostack/ouro-work-substrate, where our agent
 An open issue is brought up to date every hour, so another of the same kind is on it within the hour.
 
 A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only answers and notifications count there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
-
-## What isn't here yet
-
-The drawings come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
