@@ -6,7 +6,8 @@
   "license": "UNLICENSED",
   "workspaces": [
     "packages/*",
-    "apps/*"
+    "apps/*",
+    "tools/idea-drawing"
   ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
