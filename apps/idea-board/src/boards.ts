@@ -4,11 +4,13 @@ export interface BoardConfig {
   owner: string
   /** Where the app's code is: what an answer is decided from, and where a yes gets built. */
   repo: string
+  /** Whether a yes becomes an issue there. */
+  builds: boolean
 }
 
 export const BOARDS: Record<string, BoardConfig> = {
-  // Made-up ideas only: where the screens are built against and the whole line is proved.
-  rehearsal: { owner: "Ari", repo: "ourostack/poopalz" },
+  // Made-up ideas only: what screens are built against. Nothing here is built, because the issues would be real.
+  rehearsal: { owner: "Ari", repo: "ourostack/poopalz", builds: false },
 }
 
 /** The companies whose AI reads an idea. The first Send names them, so change this in the same pull request that changes who reads. */

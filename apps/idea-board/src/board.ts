@@ -25,6 +25,8 @@ const ANSWERED: readonly State[] = ["idea", "building", "in"]
 const ORDER: readonly State[] = ["sent", "deciding", "asked", "idea", "building", "in", "no", "kept"]
 const DAY_MS = 24 * 60 * 60 * 1000
 const MINUTE_MS = 60 * 1000
+/** How often GitHub is asked who has taken what. */
+const LOOK_MS = 5 * MINUTE_MS
 /** How many forms that break a rule it takes before the idea goes on without one. */
 const BAD_FORMS = 3
 /** How many tries of any kind, which takes about an hour. */
@@ -33,6 +35,10 @@ const TRIES = 10
 const GIVEN_MS = 20 * MINUTE_MS
 /** How many times that doubles, for one nothing comes of: about a day in the end. */
 const MAX_DOUBLED = 6
+/** How long an issue that was asked for has to show up before it's looked for. */
+const APPEARS_MS = MINUTE_MS
+/** How often the number on an issue nobody has taken is brought up to date. */
+const RECOUNT_MS = 60 * MINUTE_MS
 /** How many of the board's ideas an agent is shown beside the one it answers. */
 const BESIDE = 300
 /** The most characters of earlier ideas the model gets, newest first, so a big board still fits. */
@@ -129,6 +135,17 @@ export interface Job {
   body: string
 }
 
+/** A yes with no issue yet. */
+export interface ToBuild {
+  id: string
+  job: Job
+  bug: boolean
+  people: number
+  /** Set once an issue was asked for and its number never came back. */
+  key: string | null
+  begun: number | null
+}
+
 export type ReportAnswer = { say: "stays" } | { say: "kept"; reason: string; stop?: boolean }
 
 /** Something our agents, or the owner, have to say something about. */
@@ -213,6 +230,10 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS called (idea TEXT PRIMARY KEY, what TEXT NOT NULL, until INTEGER NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS jobs (idea TEXT PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL) WITHOUT ROWID")
     sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
+    // The issue each yes became. With no idea, nobody wants it any more and it's to be closed.
+    sql.exec("CREATE TABLE IF NOT EXISTS issues (key TEXT PRIMARY KEY, idea TEXT UNIQUE, begun INTEGER NOT NULL, number INTEGER, people INTEGER, counted_at INTEGER) WITHOUT ROWID")
+    // The app this board is, and when it last asked GitHub anything.
+    sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
     sql.exec("CREATE TABLE IF NOT EXISTS stopped (person TEXT PRIMARY KEY) WITHOUT ROWID")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
@@ -366,7 +387,7 @@ export class Board {
       id: row.id,
       round: row.round,
       words: row.words!,
-      others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line)! })).filter(({ words }) => (room -= words.length) >= 0),
+      others: others.map((other) => ({ id: other.id, words: (other.board_words ?? other.words ?? other.line ?? other.says)! })).filter(({ words }) => (room -= words.length) >= 0),
     }
   }
 
@@ -445,6 +466,7 @@ export class Board {
     if (answer.say === "kept") {
       this.rubOut(row)
       this.sql.exec("UPDATE ideas SET reason = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL WHERE id = ?", answer.reason, id)
+      this.stopBuilding(row)
       this.move(id, "kept")
       if (answer.stop) this.stop(row)
       this.release(id)
@@ -509,7 +531,7 @@ export class Board {
   /** What other people sent that the board doesn't show, among the ideas an agent is told about, to check that no answer quotes it. */
   unshown(id: string): string[] {
     return this.rows(
-      "id <> ? AND joined_to IS NULL AND state NOT IN ('sent', 'kept') AND (state NOT IN ('idea', 'building', 'in') OR bug = 1 OR board_words IS NULL) ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE,
+      "id <> ? AND words IS NOT NULL AND joined_to IS NULL AND state NOT IN ('sent', 'kept') AND (state NOT IN ('idea', 'building', 'in') OR bug = 1 OR board_words IS NULL) ORDER BY moved_at DESC, id LIMIT ?", id, BESIDE,
     ).map((row) => row.words!)
   }
 
@@ -555,6 +577,119 @@ export class Board {
     return this.advance(id, "idea", "building")
   }
 
+  // Building. An idea is only ever in one issue, and the issue's key is kept before GitHub is asked for it.
+
+  /** An idea whose sender hasn't said for a day whether that's it goes ahead. */
+  goAhead(): void {
+    for (const { id } of this.rows("state = 'asked' AND moved_at <= ?", this.now() - DAY_MS)) this.move(id, "idea")
+  }
+
+  goAheadAt(): number | null {
+    const [{ at }] = [...this.sql.exec("SELECT MIN(moved_at) AS at FROM ideas WHERE state = 'asked'")] as [{ at: number | null }]
+    return at === null ? null : at + DAY_MS
+  }
+
+  /** Yeses whose sender took them back and that nobody else wants any more. */
+  private left(): Row[] {
+    return this.rows("person IS NULL AND state IN ('idea', 'building')").filter(({ id }) => this.people(id) === 0)
+  }
+
+  /** Those leave the board, and their issues are closed. */
+  letGo(): void {
+    for (const row of this.left()) this.remove(row)
+  }
+
+  letGoAt(): number | null {
+    return this.left().length === 0 ? null : 0
+  }
+
+  /** The app this board is, once anything has been asked of it. */
+  get app(): string | null {
+    return this.fact("app") as string | null
+  }
+
+  set app(name: string) {
+    if (name !== this.app) this.setFact("app", name)
+  }
+
+  /** Yeses with no issue, those most people want first, then the oldest. */
+  toOpen(): ToBuild[] {
+    return this.unopened().filter(({ begun }) => begun === null || begun + APPEARS_MS <= this.now())
+      .sort((a, b) => b.people - a.people)
+  }
+
+  private unopened(): ToBuild[] {
+    return this.rows("state = 'idea' AND joined_to IS NULL AND id IN (SELECT idea FROM jobs) AND id NOT IN (SELECT idea FROM issues WHERE number IS NOT NULL AND idea IS NOT NULL) ORDER BY moved_at, id").map((row) => {
+      const [begun] = [...this.sql.exec("SELECT key, begun FROM issues WHERE idea = ?", row.id)] as { key: string; begun: number }[]
+      return { id: row.id, job: this.job(row.id)!, bug: row.bug === 1, people: this.people(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
+    })
+  }
+
+  /** Says no when the idea was taken back or taken off while others were being opened. */
+  opening(id: string, key: string): boolean {
+    if (this.rows("id = ? AND state = 'idea' AND joined_to IS NULL", id).length === 0 || this.people(id) === 0) return false
+    this.sql.exec("INSERT INTO issues (key, idea, begun) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET begun = excluded.begun", key, id, this.now())
+    return true
+  }
+
+  /** `people` is how many the issue says are waiting, or null when that isn't known. */
+  opened(key: string, number: number, people: number | null): void {
+    this.sql.exec("UPDATE issues SET number = ?, people = ?, counted_at = ? WHERE key = ?", number, people, this.now(), key)
+  }
+
+  /** Issues nobody wants any more. */
+  unwanted(): { key: string; number: number | null; begun: number }[] {
+    return ([...this.sql.exec("SELECT key, number, begun FROM issues WHERE idea IS NULL")] as { key: string; number: number | null; begun: number }[])
+      .filter(({ number, begun }) => number !== null || begun + APPEARS_MS <= this.now())
+  }
+
+  dropIssue(key: string): void {
+    this.sql.exec("DELETE FROM issues WHERE key = ?", key)
+  }
+
+  /** Somebody has taken an issue, so its idea is being built. */
+  taken(number: number): void {
+    for (const { idea } of [...this.sql.exec("SELECT idea FROM issues WHERE number = ? AND idea IS NOT NULL", number)] as { idea: string }[]) this.building(idea)
+  }
+
+  /** Issues nobody has taken whose number of people is out of date. */
+  miscounted(): { key: string; number: number; people: number }[] {
+    const issues = [...this.sql.exec("SELECT key, number, people, idea FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL AND counted_at <= ?", this.now() - RECOUNT_MS)] as { key: string; number: number; people: number | null; idea: string }[]
+    return issues.map(({ key, number, people, idea }) => ({ key, number, before: people, people: this.people(idea) })).filter(({ before, people }) => before !== people)
+  }
+
+  counted(key: string, people: number | null): void {
+    this.sql.exec("UPDATE issues SET people = ?, counted_at = ? WHERE key = ?", people, this.now(), key)
+  }
+
+  /** When GitHub was last asked who has taken what. */
+  lookedAt(): number {
+    return (this.fact("looked_at") as number | null) ?? this.now() - DAY_MS
+  }
+
+  looked(at: number): void {
+    this.setFact("looked_at", at)
+  }
+
+  /** When it's to be asked again. */
+  lookAt(): number {
+    return this.lookedAt() + LOOK_MS
+  }
+
+  holdIssues(until: number): void {
+    this.setFact("issues_held", until)
+  }
+
+  /** When there's next something to do about issues, or null when there's nothing. */
+  issuesAt(): number | null {
+    const due = [
+      ...this.unopened().map(({ begun }) => begun === null ? 0 : begun + APPEARS_MS),
+      ...([...this.sql.exec("SELECT number, begun FROM issues WHERE idea IS NULL")] as { number: number | null; begun: number }[]).map(({ number, begun }) => number === null ? begun + APPEARS_MS : 0),
+      ...([...this.sql.exec("SELECT 1 FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL LIMIT 1")].map(() => this.lookAt())),
+    ]
+    return due.length === 0 ? null : Math.max(Math.min(...due), (this.fact("issues_held") as number | null) ?? 0)
+  }
+
   /** It's in `version` (null when everybody has it at once, such as a website) and somebody has tried it. */
   isIn(id: string, version: string | null, at: { spot: string; name: string } | null): boolean {
     if (!this.advance(id, "building", "in")) return false
@@ -563,6 +698,20 @@ export class Board {
   }
 
   // Inside
+
+  private fact(name: string): unknown {
+    return ([...this.sql.exec("SELECT value FROM facts WHERE name = ?", name)] as { value: unknown }[])[0]?.value ?? null
+  }
+
+  private setFact(name: string, value: unknown): void {
+    this.sql.exec("INSERT OR REPLACE INTO facts (name, value) VALUES (?, ?)", name, value)
+  }
+
+  /** Its issue is closed, unless what it asked for is already in. */
+  private stopBuilding(row: Row): void {
+    if (row.state === "in") this.sql.exec("DELETE FROM issues WHERE idea = ?", row.id)
+    else this.sql.exec("UPDATE issues SET idea = NULL WHERE idea = ?", row.id)
+  }
 
   private rows(where: string, ...bindings: unknown[]): Row[] {
     return [...this.sql.exec(`SELECT * FROM ideas WHERE ${where}`, ...bindings)] as unknown as Row[]
@@ -603,7 +752,7 @@ export class Board {
 
   private asWaiting(row: Row, what: Waiting["for"], since: number): Waiting {
     return {
-      id: row.id, round: row.round, for: what, since, people: this.count(row.id, "") ?? 0,
+      id: row.id, round: row.round, for: what, since, people: this.people(row.id),
       photo: [...this.sql.exec("SELECT idea FROM photos WHERE idea = ?", row.id)].length > 0,
       form: this.form(row.id), words: row.board_words, line: row.line, says: row.says, job: this.job(row.id),
     }
@@ -659,6 +808,11 @@ export class Board {
     const row = this.rows("id = ?", id)[0]
     if (!row || (row.person !== person && !this.visible(row, person))) throw new BoardError(404, "not_found", "no such idea")
     return row
+  }
+
+  /** How many people want it, whoever sent it included. */
+  private people(id: string): number {
+    return this.count(id, "") ?? 0
   }
 
   private count(id: string, person: string): number | null {
@@ -811,6 +965,7 @@ export class Board {
   private handOver(row: Row): void {
     const [heir] = this.rows("joined_to = ? ORDER BY sent_at, id", row.id)
     if (!heir) {
+      this.stopBuilding(row)
       this.rubOut(row)
       return
     }
@@ -819,6 +974,6 @@ export class Board {
         (SELECT state, line, drawing, says, reason, bug, moved_at, in_version, in_spot, in_name FROM ideas WHERE id = ?), joined_to = NULL WHERE id = ?`, row.id, heir.id,
     )
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", heir.id, row.id)
-    this.sql.exec("UPDATE jobs SET idea = ? WHERE idea = ?", heir.id, row.id)
+    for (const table of ["jobs", "issues"]) this.sql.exec(`UPDATE ${table} SET idea = ? WHERE idea = ?`, heir.id, row.id)
   }
 }

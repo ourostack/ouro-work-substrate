@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
+import type { BoardConfig } from "../boards"
 import { forgetKeys, type Fetch } from "../github"
 import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
@@ -21,7 +22,7 @@ const PHOTO = Buffer.from("\xff\xd8\xffa photo", "latin1").toString("base64")
 const drawingOf = (name: string) => ({ screen: Buffer.from(`${name} screen`).toString("base64"), alone: Buffer.from(`${name} alone`).toString("base64"), says: `A ${name} on the wheel` })
 const BRICK = ideaId("brick")
 
-function service({ appKey, github }: { appKey?: string; github?: Fetch } = {}) {
+function service({ appKey, github, boards }: { appKey?: string; github?: Fetch; boards?: Record<string, BoardConfig> } = {}) {
   let time = 1_800_000_000_000
   const sql = memorySql()
   const alarms: number[] = []
@@ -36,7 +37,7 @@ function service({ appKey, github }: { appKey?: string; github?: Fetch } = {}) {
       return typeof reply === "function" ? reply() : { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] }
     },
   }
-  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github)
+  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github, boards)
   const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, AI: ai, IDEAS_AGENT_TOKEN: "agents-only" }
   const worker = createIdeaBoardWorker(() => time, github)
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
@@ -606,6 +607,20 @@ describe("reading an idea", () => {
     expect((await page("bob")).others).toMatchObject([{ id: first!.id }])
   })
 
+  it("still reads and answers new ideas after one others want was taken back", async () => {
+    const { board, send, read, asked, say, ok, want } = service()
+    await send("ann", "brick", "a brick")
+    await read()
+    board.answer(BRICK, 1, { ...YES, line: null })
+    board.draw(BRICK, 1, drawingOf("brick"))
+    await want("bob", "brick")
+    await ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await send("cat", "snake", "a snake")
+    await read()
+    expect(asked.at(-1)!.already).toEqual([{ n: 1, words: "A brick on the wheel" }])
+    expect(await say(ideaId("snake"), { say: "no", reason: "Not this one." })).toBe(true)
+  })
+
   it("keeps nothing of an idea that's taken back while it's being read", async () => {
     const { board, send, read, answer, ok, want, sql } = service()
     await send("ann", "brick", "a brick")
@@ -976,10 +991,324 @@ describe("what our agents do", () => {
   })
 })
 
+const MINUTE = 60 * 1000
+const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
+const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string
+
+describe("a yes becomes an issue", () => {
+  interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number }
+
+  /** An app's issues at GitHub. `fail` answers a call with a status, or does it and loses the reply. */
+  function building() {
+    const issues: Fake[] = []
+    const fails: { method: string; as: number | "lost" }[] = []
+    const calls: { method: string; path: string; body: any }[] = []
+    const during: (() => unknown)[] = []
+    let clock = () => 0
+    const github: Fetch = async (address, init) => {
+      const url = new URL(address)
+      const method = init!.method!
+      const body = init!.body ? JSON.parse(init!.body as string) : null
+      if (url.pathname.endsWith("/dispatches")) return new Response(null, { status: 204 })
+      if (url.pathname.endsWith("/access_tokens") && "actions" in body.permissions) return Response.json({ token: "runs" })
+      calls.push({ method, path: url.pathname, body })
+      if (url.pathname.endsWith("/access_tokens")) return Response.json({ token: "issues" })
+      const at = fails.findIndex((fail) => fail.method === method)
+      const fail = at < 0 ? undefined : fails.splice(at, 1)[0]!
+      if (typeof fail?.as === "number") return new Response("a secret of GitHub's", { status: fail.as })
+      const reply = (value: unknown) => {
+        if (fail) throw new Error("the connection was lost")
+        return Response.json(value)
+      }
+      const number = Number(url.pathname.match(/\/issues\/(\d+)$/)?.[1])
+      const issue = issues.find((one) => one.number === number)
+      if (method === "POST") {
+        issues.push({ number: issues.length + 1, state: "open", assignees: [], touched: clock(), ...body })
+        await during.shift()?.()
+        return reply(issues.at(-1))
+      }
+      if (method === "PATCH") return reply(Object.assign(issue!, body, { touched: clock() }))
+      if (number) return issue ? reply(issue) : new Response(null, { status: 404 })
+      const { since, creator, state, page, per_page } = Object.fromEntries(url.searchParams)
+      expect([creator, state]).toEqual(["ouro-idea-boards[bot]", "all"])
+      const from = (Number(page) - 1) * Number(per_page)
+      return reply(issues.filter(({ touched }) => touched >= Date.parse(since!)).slice(from, from + Number(per_page)))
+    }
+    const made = service({ appKey: pem, github, boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true } } })
+    clock = made.now
+    const yes = async (who: string, name: string, given: Partial<Extract<Answer, { say: "yes" }>> = {}, words = "a brick") => {
+      await made.send(who, name, words)
+      made.answer(name, { ...(YES as Extract<Answer, { say: "yes" }>), words: null, ...given })
+    }
+    return { ...made, issues, fails, calls, during, yes, asks: (method: string) => calls.filter((call) => call.method === method && call.path.includes("/issues")).length }
+  }
+  const stateOf = async ({ page }: Pick<ReturnType<typeof service>, "page">, who: string) => (await page(who)).yours[0]!.state
+
+  it("opens one issue, in our agent's words and never the person's", async () => {
+    const it = building()
+    await it.yes("ann", "brick", { line: "There'd be a brick on the wheel." }, "a brick, says Ann of 1 Elm St")
+    await it.yes("bob", "snake", { line: "it would say hiss when you turn it", bug: true }, "it would say hiss when you turn it")
+    await it.yes("cat", "plain", { line: null })
+    await it.want("dan", "brick")
+    await it.read()
+    await it.read()
+    expect(it.issues).toHaveLength(3)
+    expect(it.calls[0]).toEqual({ method: "POST", path: "/app/installations/198374888/access_tokens", body: { repositories: ["duck"], permissions: { issues: "write" } } })
+    // The one most people want goes first.
+    const [brick, plain, snake] = it.issues
+    expect(brick!.title).toBe(JOB.title)
+    expect(brick!.body).toMatch(/^Show it where the day would be\.\n\n\*\*Waiting for it:\*\* 2 people\n/)
+    expect(brick!.body).not.toMatch(/Ann|Elm/)
+    expect(snake!.body).toContain("**This is something broken**")
+    expect(snake!.body).toContain("**Waiting for it:** 1 person\n")
+    expect(snake!.body).not.toMatch(/hiss/)
+    expect(plain!.body).toContain("**Waiting for it:** 1 person\n")
+    expect(output.join("")).not.toMatch(/Elm|hiss/)
+  })
+
+  it("waits for the sender's yes, or a day", async () => {
+    const it = building()
+    await it.yes("ann", "brick", { ask: true })
+    await it.yes("bob", "snake", { ask: true })
+    await it.read()
+    expect(it.issues).toHaveLength(0)
+    await it.ok("POST", `/ideas/${ideaId("snake")}/yes`, "bob")
+    await it.read()
+    expect(it.issues).toHaveLength(1)
+    it.board.looked(it.now() + 48 * HOUR)
+    await it.read()
+    expect(it.alarms.at(-1)).toBe(it.now() + 24 * HOUR)
+    it.pass(24 * HOUR)
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+    expect(await stateOf(it, "ann")).toBe("yes")
+  })
+
+  it("finds the issue again when GitHub's reply was lost, and opens it when there's none", async () => {
+    const it = building()
+    // More than one page of them, touched since.
+    for (let i = 1; i <= 100; i++) it.issues.push({ number: i, title: "", body: null, state: "open", assignees: [], touched: it.now() })
+    await it.yes("ann", "brick")
+    it.fails.push({ method: "POST", as: "lost" })
+    await it.read()
+    expect(it.issues).toHaveLength(101)
+    expect(it.alarms.at(-1)).toBe(it.now() + MINUTE)
+    await it.read()
+    it.pass(MINUTE)
+    await it.read()
+    expect([it.issues.length, it.asks("POST")]).toEqual([101, 1])
+
+    await it.yes("bob", "snake")
+    it.fails.push({ method: "POST", as: 502 })
+    await it.read()
+    expect(it.issues).toHaveLength(101)
+    it.pass(MINUTE)
+    await it.read()
+    expect([it.issues.length, it.asks("POST")]).toEqual([102, 3])
+    expect(output.join("")).toContain("GitHub answered 502")
+    expect(output.join("")).not.toContain("a secret of GitHub's")
+  })
+
+  it("goes on with the others when one can't be opened", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    it.fails.push({ method: "POST", as: 403 })
+    await it.read()
+    expect(it.issues).toHaveLength(1)
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+  })
+
+  it("hears when somebody takes it, and keeps the number right until then", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    await it.read()
+    for (const who of ["cat", "dan"]) for (const name of ["brick", "snake"]) await it.want(who, name)
+    it.pass(HOUR)
+    it.issues[0]!.assignees.push("somebody")
+    it.issues[0]!.touched = it.now()
+    await it.read()
+    expect(await stateOf(it, "ann")).toBe("yes")
+    expect((await it.page("cat")).others.map(({ place }) => place).sort()).toEqual(["building", "idea"])
+    expect(it.issues[0]!.body).toContain("**Waiting for it:** 1 person\n")
+    expect(it.issues[1]!.body).toContain("**Waiting for it:** 3 people\n")
+    expect(it.alarms.at(-1)).toBe(it.now() + 5 * MINUTE)
+    // Somebody took this one a moment ago, so it's left alone.
+    await it.want("eve", "snake")
+    it.pass(HOUR)
+    it.issues[1]!.assignees.push("somebody")
+    it.issues[1]!.touched = 0
+    await it.read()
+    expect(it.issues[1]!.body).toContain("**Waiting for it:** 3 people\n")
+  })
+
+  it("closes it when nobody wants it any more, however far it had got", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    await it.yes("cat", "duck")
+    await it.read()
+    // One is off the board for good, one was taken back, and somebody closed one already.
+    await it.ok("POST", `/ideas/${ideaId("snake")}/report`, "dan")
+    await it.read()
+    it.board.settle(ideaId("snake"), 1, { say: "kept", reason: "No." })
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    it.issues[2]!.state = "closed"
+    await it.ok("DELETE", `/ideas/${ideaId("duck")}`, "cat")
+    await it.read()
+    expect(it.issues.map(({ state, state_reason }) => [state, state_reason])).toEqual([["closed", "not_planned"], ["closed", "not_planned"], ["closed", undefined]])
+    expect(it.issues[0]!.body).toContain("**Nobody is waiting for it any more**")
+    const asked = it.calls.length
+    it.pass(HOUR)
+    await it.read()
+    expect(it.calls).toHaveLength(asked)
+  })
+
+  it("leaves no issue for one taken back while issues were being opened", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    // While the first is opened, both are taken back.
+    it.during.push(async () => {
+      await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+      await it.ok("DELETE", `/ideas/${ideaId("snake")}`, "bob")
+    })
+    await it.read()
+    expect(it.issues.map(({ state }) => state)).toEqual(["closed"])
+
+    // One was opened with its reply lost and one never was. Then both are taken back.
+    await it.yes("cat", "duck")
+    await it.yes("dan", "goose")
+    it.fails.push({ method: "POST", as: "lost" }, { method: "POST", as: 502 })
+    await it.read()
+    await it.ok("DELETE", `/ideas/${ideaId("duck")}`, "cat")
+    await it.ok("DELETE", `/ideas/${ideaId("goose")}`, "dan")
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+    expect(it.issues[1]).toMatchObject({ state: "closed", state_reason: "not_planned" })
+  })
+
+  it("goes on under whoever else asked, and is left alone once it's in", async () => {
+    const it = building()
+    await it.yes("ann", "brick", { line: null })
+    await it.send("bob", "same")
+    await it.read()
+    it.board.join(ideaId("same"), 1, BRICK)
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await it.read()
+    expect(it.issues).toMatchObject([{ state: "open" }])
+    it.board.taken(1)
+    it.board.isIn(ideaId("same"), null, null)
+    await it.ok("DELETE", `/ideas/${ideaId("same")}`, "bob")
+    await it.read()
+    expect(it.issues).toMatchObject([{ state: "open" }])
+  })
+
+  it("closes it when the last person who wanted it goes, after its sender did", async () => {
+    const it = building()
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"]] as const) {
+      await it.yes(who, name)
+      await it.want("dan", name)
+    }
+    it.fails.push({ method: "POST", as: 502 })
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"]] as const) await it.ok("DELETE", `/ideas/${ideaId(name)}`, who)
+    expect((await it.page("dan")).others).toHaveLength(3)
+    await it.want("dan", "brick", false)
+    expect(it.alarms.at(-1)).toBe(it.now())
+    await it.ok("DELETE", "/ideas", "dan")
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues.map(({ state }) => state)).toEqual(["closed", "closed"])
+    expect((await it.page("eve")).others).toEqual([])
+  })
+
+  it("opens nothing for one its last person left while another was being opened", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("cat", "brick")
+    await it.yes("bob", "snake")
+    await it.want("dan", "snake")
+    await it.ok("DELETE", `/ideas/${ideaId("snake")}`, "bob")
+    it.during.push(() => it.want("dan", "snake", false))
+    await it.read()
+    expect(it.issues).toHaveLength(1)
+  })
+
+  it("puts the number right on the others when one can't be changed, and on one that was found again", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    it.fails.push({ method: "POST", as: "lost" })
+    await it.read()
+    for (const name of ["brick", "snake"]) await it.want("cat", name)
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0])).toEqual(["1 person", "1 person"])
+    it.fails.push({ method: "PATCH", as: 403 })
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0]).sort()).toEqual(["1 person", "2 people"])
+    // Everything else goes on as usual meanwhile.
+    expect(it.alarms.at(-1)).toBe(it.now() + 5 * MINUTE)
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues.map(({ body }) => body!.match(/\d (person|people)/)![0])).toEqual(["2 people", "2 people"])
+  })
+
+  it("tries again when GitHub can't say what became of one", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    it.fails.push({ method: "GET", as: 502 })
+    await it.read()
+    expect(it.issues[0]!.state).toBe("open")
+    it.pass(MINUTE)
+    await it.read()
+    expect(it.issues[0]!.state).toBe("closed")
+  })
+
+  it("lets go of an issue somebody deleted", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    it.issues.length = 0
+    await it.want("bob", "brick")
+    it.pass(HOUR)
+    await it.read()
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await it.read()
+    const asked = it.calls.length
+    await it.read()
+    expect(it.calls).toHaveLength(asked)
+  })
+
+  it("opens nothing for a board that doesn't build, or without the App's key", async () => {
+    const quiet = service()
+    // An alarm set before the board knew which app it is.
+    await quiet.read()
+    await quiet.send("ann", "brick")
+    await quiet.read()
+    quiet.answer("brick")
+    await quiet.read()
+    expect(output.join("")).not.toContain("issue_failed")
+    const keyless = service({ boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true } } })
+    await keyless.send("ann", "brick")
+    await keyless.read()
+    keyless.answer("brick")
+    await keyless.read()
+    expect(output.join("")).toContain("GITHUB_APP_PRIVATE_KEY isn't set")
+    expect(keyless.alarms.at(-1)).toBe(keyless.now() + MINUTE)
+  })
+})
+
 describe("the workflow that answers ideas", () => {
-  const MINUTE = 60 * 1000
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
-  const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1" }
 
   /** GitHub, as far as the board uses it. */
