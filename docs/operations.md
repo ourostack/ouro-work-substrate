@@ -10,7 +10,7 @@ Ouro Work Substrate runs 100% on Cloudflare (Azure Container Apps, Postgres, ACR
 - `ouro-vault-control`: Cloudflare Worker in `apps/vault-control` for authenticated Vaultwarden account creation.
 - `ouro-trip-control`: Cloudflare Worker in `apps/trip-control`, backed by Cloudflare R2 bucket `ouro-trips`.
 - `ouro-event-relay`: Cloudflare Worker in `apps/event-relay` on `events.ouro.bot`, with one SQLite Durable Object per agent ([contract](event-relay.md)).
-- `ouro-idea-board`: Cloudflare Worker in `apps/idea-board` on `ideas.ouro.bot`, with one SQLite Durable Object per app ([contract](idea-board.md)). `GET /health` says it's up. It starts `decide-ideas.yml` to answer each idea; a failed run of that says how many it couldn't answer, never what they were.
+- `ouro-idea-board`: Cloudflare Worker in `apps/idea-board` on `ideas.ouro.bot`, with one SQLite Durable Object per app ([contract](idea-board.md)). `GET /health` says it's up, and answers 503 when a board is stuck and couldn't say so in an issue here. It starts `decide-ideas.yml` to answer each idea; a failed run of that says how many it couldn't answer, never what they were.
 
 Current production:
 

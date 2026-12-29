@@ -86,7 +86,13 @@ export function answer(board: Board, id: string, body: Record<string, unknown>):
       : refuse("bad_say", "a report is answered with stays or kept")
     return board.settle(id, round, given)
   }
-  if (body.for !== undefined && body.for !== "answer" && body.for !== "owner") refuse("bad_for", "for must be answer, owner or report")
+  if (body.for === "back") {
+    if (say !== "no") refuse("bad_say", "one that came back is answered with no; to try it again, reopen its issue")
+    const reason = shown(body.reason, "reason", MAX_REASON)
+    checkUnshown(board, id, { say, reason })
+    return board.turnDown(id, round, reason)
+  }
+  if (body.for !== undefined && body.for !== "answer" && body.for !== "owner") refuse("bad_for", "for must be answer, owner, report or back")
   const from = body.for === "owner" ? "deciding" : "sent"
   if (say === "deciding" && from === "deciding") refuse("bad_say", "it's already with the owner")
   if (say === "same") return typeof body.as === "string" ? board.join(id, round, body.as, from) : refuse("bad_as", "as must be the id of the idea it's the same as")

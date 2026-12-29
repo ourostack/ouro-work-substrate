@@ -8,7 +8,7 @@ Three promises hold everywhere:
 - **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are the ones whose AI reads them. While an idea is answered, its words and photo are also on a temporary machine at GitHub, which runs the job and is thrown away after it, so a privacy page has to name GitHub too. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. Cloudflare runs every model that reads them. It [says](https://developers.cloudflare.com/workers-ai/platform/data-usage/) it never trains on them, and doesn't keep them once it has answered unless the law or its own agreements make it.
 - **Every call is safe to run twice**, so an app can retry after a lost connection.
 
-Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`.
+Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`, or 503 when a board named in `stuck` is broken, or has had something stuck for two hours and [couldn't tell our agents](#when-something-is-stuck).
 
 ## Add an app
 
@@ -35,7 +35,7 @@ Put `?version=` with the app's version on every call, so an idea never reads as 
 
 The page:
 
-- `open`: whether Send works.
+- `open`: whether the app shows Send. It's false once an idea has waited three days and nothing has been answered in that time, and true again at the next answer. A Send that arrives anyway is kept.
 - `readBy`: the companies whose AI reads what somebody types. The line by the first Send names them.
 - `yours`: `id`, `words`, `state`, `answer`, `line`, `drawing`, `spot`, `unseen`, `canChange`, `update`.
 - `others`: `id`, `words`, `place`, `answer`, `line`, `drawing`, `wanted`, `count`, `canReport`, `spot`, `unseen`, `update`.
@@ -112,7 +112,7 @@ To answer by hand, or to try a change to the agent's rules before it's merged, u
 | --- | --- |
 | `GET /v1/agents/boards` | Each board's `app`, its `owner`, the `repo` its code is in, and whether it `builds` |
 | `POST …/:app/next` | `{next, beside}`: the oldest idea or report nobody has, or `null`, and the ideas it might be the same as. No other agent is given it for 20 minutes, twice as long each time nothing comes of it. A later answer still counts |
-| `GET …/:app/waiting` | Everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). It gives nothing out |
+| `GET …/:app/waiting` | In `waiting`, everything waiting, and what's with the owner (`"for": "owner"`, with the one line to ask as `job.title`). In `back`, each yes that came back without being built: `{id, round, issue, line}`. It gives nothing out |
 | `GET …/:app/ideas/:id/photo` | The JPEG that came with it |
 | `POST …/:app/ideas/:id/answer` | One of the answers below. `{"done": false}` means the words changed, or it was answered or taken back, since it was given out: there's nothing more to do |
 | `POST …/:app/ideas/:id/drawing` | `{round, screen, alone, says}`: two base64 PNGs and what's in them |
@@ -124,6 +124,7 @@ Each answer carries the `round` it was given with:
 - `{"say": "kept", "reason", "stop"}` keeps it off the board. `stop: true` also stops whoever sent it from sending any more. Their phone gets 403 `stopped`.
 - `{"say": "same", "as": "<id>"}` joins it to another. 409 `not_there` means that other one has gone since, so answer this one again.
 - `{"say": "deciding", "job"}` leaves it to the owner. From then on only the owner's answer counts: a `yes`, `no`, `kept` or `same` with `"for": "owner"`. The workflow can't give it (403 `not_the_owner`).
+- `{"for": "back", "say": "no", "reason"}` turns down a yes that came back without being built, tells everybody who wanted it why, and closes its issue. The workflow can't give it either.
 - For a report (`"for": "report"`), `{"for": "report", "say": "stays"}`, or `kept` as above, which takes it off the board for everybody.
 
 No line, reason or job can hold a link, an address or a phone number, or repeat what somebody else sent that the board doesn't show (400 `quotes_another`).
@@ -151,8 +152,23 @@ An idea is in once somebody has seen it working in the app people have. A merged
 
 It counts when it's the last line of a comment, outside any code block, by somebody who can change the repository, since the issue was last reopened. An issue that's still open is closed as completed. A name that's longer than 60 characters, or has a link, an address or a phone number in it, is left out and there's nowhere to open. When a line starts right but can't be read, the Worker logs `line_unread`.
 
-If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, nobody is assigned any more, and the Worker logs `idea_back`. Nobody was told it was in. The same happens when somebody closes the issue without building it, and reopening that one starts it afresh.
+If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, the issue is closed with nobody assigned, and the Worker logs `idea_back`. Nobody was told it was in. The same happens when somebody closes the issue without building it. Our agents are [told it came back](#when-something-is-stuck), and reopening the issue starts it afresh.
+
+## When something is stuck
+
+The board opens an issue here, in ourostack/ouro-work-substrate, where our agents take their work from ([`stuck.ts`](../apps/idea-board/src/stuck.ts)). There's one for each app and kind, and it closes by itself once nothing of that kind is stuck. If somebody closes it sooner, it's opened again within the hour. It says what to do, and never what anybody typed.
+
+| Kind | When |
+| --- | --- |
+| Answers | An idea or a report has waited an hour |
+| Building | A yes has had no issue for an hour, yeses are waiting and none has been built for a day, or one has been with somebody for a week |
+| Came back | Straight away, when an issue is closed without building it or an idea didn't work in the app twice, until that issue is reopened or the yes is turned down |
+| The owner | Straight away, when something is left to the owner. Whoever takes it looks up what the owner has said, and asks them about the rest |
+
+An open issue is brought up to date every hour, so another of the same kind is on it within the hour.
+
+A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only the first kind counts there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
 
 ## What isn't here yet
 
-Asking the owner, phone notifications and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+Phone notifications and the drawings come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.

@@ -4,11 +4,12 @@ import { createHash, timingSafeEqual } from "node:crypto"
 import { answer, MAX_LINE } from "./agents"
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY, type BoardConfig } from "./boards"
-import { checkWorkflow, issuesIn, startDeciding, type Fetch } from "./github"
+import { checkWorkflow, issuesIn, startDeciding, type Fetch, type Issues } from "./github"
 import { keepIssues } from "./issues"
 import { logEvent } from "./log"
 import { askModel } from "./model"
 import { BadForm, read, type AiLike } from "./reader"
+import { keepStuck, STUCK_REPO } from "./stuck"
 
 export const MAX_WORDS = 2000
 /** A picture, in base64. One stored value holds 2 MB. */
@@ -97,11 +98,27 @@ async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBu
   return body
 }
 
+/** Not ok when a board is broken, or stuck without being able to tell our agents, which only somebody outside can notice. */
+async function health(env: IdeaBoardEnv): Promise<Response> {
+  const stuck: string[] = []
+  for (const app of Object.keys(BOARDS)) {
+    try {
+      const response = await env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never).fetch(new Request(`https://idea-board/v1/agents/boards/${app}/untold`))
+      if ((await response.json() as { untold?: boolean }).untold === false) continue
+    } catch (error) {
+      logEvent({ level: "error", component: "idea-board", event: "no_board", message: "a board couldn't be reached", meta: { app, reason: String(error) } })
+    }
+    stuck.push(app)
+  }
+  const ok = stuck.length === 0
+  return Response.json({ ok, service: "ouro-idea-board", ...(ok ? {} : { stuck }) }, { status: ok ? 200 : 503 })
+}
+
 export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fetch = fetch) {
   return {
     async fetch(request: Request, env: IdeaBoardEnv): Promise<Response> {
       const parts = new URL(request.url).pathname.split("/").filter(Boolean)
-      if (parts.length === 1 && parts[0] === "health") return Response.json({ ok: true, service: "ouro-idea-board" })
+      if (parts.length === 1 && parts[0] === "health") return health(env)
       const agent = parts[1] === "agents"
       const app = (agent ? parts[3] : parts[2]) ?? ""
       const headers = new Headers(request.headers)
@@ -199,17 +216,20 @@ export class BoardHandler {
         logEvent({ level: "warn", component: "idea-board", event: "not_read", message: "an idea couldn't be read yet", meta: { reason: badForm ? error.message : String(error).match(/\b\d{4}\b/)?.[0] ?? "unknown" } })
       }
     }
+    this.board.noteBuilding()
     this.board.goAhead()
     this.board.letGo()
     await this.callAgents()
     const repo = this.buildsIn()
-    if (repo !== null) {
-      await keepIssues(this.board, async () => {
-        if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
-        return issuesIn(repo, this.appKey, this.now(), this.fetcher)
-      }, this.now)
-    }
+    if (repo !== null) await keepIssues(this.board, () => this.issues(repo), this.now)
+    // Last, so what the above has just sorted out isn't stuck.
+    await keepStuck(this.board, this.board.app ?? "", repo, () => this.issues(STUCK_REPO), this.now)
     await this.wake()
+  }
+
+  private async issues(repo: string): Promise<Issues> {
+    if (!this.appKey) throw new Error("GITHUB_APP_PRIVATE_KEY isn't set")
+    return issuesIn(repo, this.appKey, this.now(), this.fetcher)
   }
 
   /** The repository a yes becomes an issue in, or null when this board doesn't build. */
@@ -238,7 +258,7 @@ export class BoardHandler {
   }
 
   private async wake(): Promise<void> {
-    const due = [this.board.readAt(), this.board.goAheadAt(), this.board.letGoAt(), this.buildsIn() === null ? null : this.board.issuesAt(), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
+    const due = [this.board.readAt(), this.board.goAheadAt(), this.board.letGoAt(), this.buildsIn() === null ? null : this.board.issuesAt(), this.board.stuckAt(this.buildsIn() !== null), ...this.board.toCall().map(({ at }) => at)].filter((at) => at !== null)
     if (due.length > 0) await this.state.storage.setAlarm(Math.max(Math.min(...due), this.now()))
   }
 
@@ -262,7 +282,8 @@ export class BoardHandler {
   private async agent(request: Request, rest: string[]): Promise<Response> {
     const { board } = this
     const what = `${request.method} ${[rest[0], ...rest.slice(2)].join("/")}`
-    if (what === "GET waiting") return Response.json({ waiting: board.waitingList() })
+    if (what === "GET waiting") return Response.json({ waiting: board.waitingList(), back: board.cameBack().map(({ id, round, number, line }) => ({ id, round, issue: number, line })) })
+    if (what === "GET untold") return Response.json({ untold: board.untold(this.buildsIn() !== null) })
     if (what === "POST next") {
       const next = board.next()
       return Response.json({ next, beside: next === null ? [] : board.beside(next.id) })
@@ -272,7 +293,7 @@ export class BoardHandler {
     if (what === "POST ideas/answer") {
       const body = await readJson(request)
       // The workflow's agent has read a stranger's words, so it never speaks for the owner.
-      if (body.for === "owner" && request.headers.get(AGENT_HEADER) !== "ours") throw new BoardError(403, "not_the_owner", "the owner's answer comes from an agent the owner told")
+      if ((body.for === "owner" || body.for === "back") && request.headers.get(AGENT_HEADER) !== "ours") throw new BoardError(403, "not_the_owner", "the owner's answer comes from an agent the owner told")
       return Response.json({ done: this.state.storage.transactionSync(() => answer(board, id, body)) })
     }
     if (what === "POST ideas/drawing") {
@@ -301,7 +322,7 @@ export class BoardHandler {
     const done = () => Response.json({ ok: true })
     // One that fails half way leaves nothing changed.
     const write = (change: () => void) => this.state.storage.transactionSync(change)
-    const page = (find: string) => Response.json({ open: true, readBy: READ_BY, ...board.page(viewer, find, address) })
+    const page = (find: string) => Response.json({ open: board.open, readBy: READ_BY, ...board.page(viewer, find, address) })
     const back = (idea: string) => Response.json(board.one(idea, viewer, address))
 
     if (rest.length === 0 && method === "GET") {

@@ -76,16 +76,18 @@ async function follow(board: Board, hub: Issues, { number, open, assigned, reaso
   }
   const stopped = !open && reason !== "completed"
   const failed = open && reopened.length - at.reopened >= TRIES
-  // Whoever had it is done with it, or it would count as taken for ever.
-  if ((stopped || failed) && assigned) await hub.change(number, { assignees: [] })
+  // Whoever had it is done with it, or it would count as taken for ever. It stays closed until somebody decides what's next.
+  if (failed) await hub.change(number, { state: "closed", state_reason: "not_planned", assignees: [] })
+  else if (stopped && assigned) await hub.change(number, { assignees: [] })
   const now = ours()
   if (now === null) return
   if (!stopped && !failed) {
+    board.startAgain(now.key)
     if (open && !assigned) board.putDown(now.id)
     return
   }
-  // Reopening a closed one starts it again, so that isn't a try that failed.
-  if (!board.goBack(now.id, now.key, reopened.length + (stopped ? 1 : 0))) return
+  // Reopening it starts it again, so that isn't a try that failed.
+  if (!board.goBack(now.id, now.key, reopened.length + 1)) return
   logEvent({ level: "warn", component: "idea-board", event: "idea_back", message: open ? "an idea didn't work in the app twice" : "somebody closed an idea's issue without building it", meta: { issue: number } })
 }
 
