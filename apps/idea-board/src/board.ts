@@ -257,6 +257,8 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS issues (key TEXT PRIMARY KEY, idea TEXT UNIQUE, begun INTEGER NOT NULL, number INTEGER, people INTEGER, counted_at INTEGER) WITHOUT ROWID")
     // How many times an issue had been reopened when its idea last went back among the ideas.
     sql.exec("CREATE TABLE IF NOT EXISTS tries (key TEXT PRIMARY KEY, reopened INTEGER NOT NULL) WITHOUT ROWID")
+    // Yeses that came back without being built, by their issue's key, until somebody starts them again.
+    sql.exec("CREATE TABLE IF NOT EXISTS back (key TEXT PRIMARY KEY) WITHOUT ROWID")
     // The issue that tells our agents each kind of thing that's stuck.
     sql.exec("CREATE TABLE IF NOT EXISTS flags (kind TEXT PRIMARY KEY, key TEXT NOT NULL, begun INTEGER NOT NULL, number INTEGER, looked_at INTEGER NOT NULL) WITHOUT ROWID")
     // The app this board is, and when it last asked GitHub anything.
@@ -363,7 +365,8 @@ export class Board {
     if (row.person === person) throw new BoardError(409, "yours", "that one's yours; take it back instead")
     this.unwant(id, person)
     this.sql.exec("INSERT INTO reports (idea, person, at) VALUES (?, ?, ?)", id, person, this.now())
-    if (row.words !== null) this.readSoon(id)
+    // One that's still to be read keeps its place, or enough reports would put that off for ever.
+    if (row.words !== null) this.sql.exec("INSERT OR IGNORE INTO to_read (idea, tries, bad, next_at) VALUES (?, 0, 0, ?)", id, this.now())
   }
 
   takeBack(id: string, person: string): void {
@@ -684,7 +687,7 @@ export class Board {
 
   dropIssue(key: string): void {
     this.sql.exec("DELETE FROM issues WHERE key = ?", key)
-    this.sql.exec("DELETE FROM tries WHERE key = ?", key)
+    for (const table of ["tries", "back"]) this.sql.exec(`DELETE FROM ${table} WHERE key = ?`, key)
   }
 
   /** The idea an issue is for, and how many times it had been reopened when that last sent it back. */
@@ -698,7 +701,18 @@ export class Board {
   /** It didn't work in the app, twice, or won't be built, so it's among the ideas again. Nobody was told it's in. */
   goBack(id: string, key: string, reopened: number): boolean {
     this.sql.exec("INSERT OR REPLACE INTO tries (key, reopened) VALUES (?, ?)", key, reopened)
+    this.sql.exec("INSERT OR IGNORE INTO back (key) VALUES (?)", key)
     return this.advance(id, "building", "idea")
+  }
+
+  /** Its issue is open again, or was built after all. */
+  startAgain(key: string): void {
+    if ([...this.sql.exec("DELETE FROM back WHERE key = ? RETURNING key", key)].length > 0) this.setFact("building_at", this.now())
+  }
+
+  /** Remembers that something is being built, because a day without that is stuck. */
+  noteBuilding(): void {
+    if (this.rows("state = 'building'").length > 0) this.setFact("building_at", this.now())
   }
 
   /** Nobody has it any more, so it's waiting to be built again. */
@@ -753,9 +767,9 @@ export class Board {
 
   // What has stopped
 
-  /** Yeses whose issue was closed without building them, or that didn't work in the app twice, until somebody has them again. */
+  /** Yeses whose issue was closed without building them, or that didn't work in the app twice, until it's opened again. */
   cameBack(): (Row & { number: number })[] {
-    return [...this.sql.exec(`SELECT ideas.*, issues.number AS number FROM ideas JOIN issues ON issues.idea = ideas.id JOIN tries ON tries.key = issues.key
+    return [...this.sql.exec(`SELECT ideas.*, issues.number AS number FROM ideas JOIN issues ON issues.idea = ideas.id JOIN back ON back.key = issues.key
       WHERE state = 'idea' ORDER BY moved_at, ideas.id`)] as unknown as (Row & { number: number })[]
   }
 
@@ -763,22 +777,23 @@ export class Board {
   stuck(builds: boolean): Stuck[] {
     const first = (at: number[], after: number) => at.length === 0 ? [] : [Math.min(...at) + after]
     const all: { kind: Stuck["kind"]; at: number[]; lines?: string[] }[] = [
-      { kind: "answers", at: first([...this.unanswered(), ...this.waitingList().filter((one) => one.for === "report").map(({ since }) => since)], HOUR_MS) },
+      { kind: "answers", at: first([...this.unanswered(), ...this.rows(UNSETTLED).map(({ id }) => this.reportedAt(id))], HOUR_MS) },
     ]
     if (builds) {
       const back = this.cameBack()
       const yeses = this.rows("state = 'idea' AND joined_to IS NULL").filter(({ id }) => !back.some((one) => one.id === id))
       const building = this.rows("state = 'building' AND joined_to IS NULL").map((row) => row.moved_at)
+      const builtLast = (this.fact("building_at") as number | null) ?? 0
       const opening = new Set(this.unopened().map(({ id }) => id))
       const deciding = this.waitingList().filter((one) => one.for === "owner")
       all.push(
         { kind: "builds", at: [
           ...first(yeses.filter(({ id }) => opening.has(id)).map((row) => row.moved_at), HOUR_MS),
-          ...(building.length === 0 ? first(yeses.map((row) => row.moved_at), DAY_MS) : first(building, WEEK_MS)),
+          ...(building.length === 0 ? first(yeses.map((row) => Math.max(row.moved_at, builtLast)), DAY_MS) : first(building, WEEK_MS)),
         ] },
         { kind: "back", at: first(back.map((row) => row.moved_at), 0), lines: back.map(({ number }) => `#${number}`) },
         { kind: "owner", at: first(deciding.map(({ since }) => since), 0),
-          lines: deciding.map(({ job, people, since }) => `${job!.title} (${people === 1 ? "1 person wants" : `${people} people want`} it, waiting since ${new Date(since).toISOString().slice(0, 10)})`) },
+          lines: deciding.map(({ job, people, since }) => `"${job!.title}" (${people === 1 ? "1 person wants" : `${people} people want`} it, waiting since ${new Date(since).toISOString().slice(0, 10)})`) },
       )
     }
     return all.flatMap(({ kind, at, lines = [] }) => at.length === 0 ? [] : [{ kind, at: Math.min(...at), lines }])
@@ -899,8 +914,9 @@ export class Board {
     return job ? { title: job.title, body: job.body } : null
   }
 
+  /** The first report nobody has looked at. */
   private reportedAt(id: string): number {
-    const [{ at }] = [...this.sql.exec("SELECT MAX(at) AS at FROM reports WHERE idea = ?", id)] as [{ at: number }]
+    const [{ at }] = [...this.sql.exec("SELECT MIN(at) AS at FROM reports WHERE idea = ? AND at > COALESCE((SELECT at FROM looked WHERE idea = ?), -1)", id, id)] as [{ at: number }]
     return at
   }
 

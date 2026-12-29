@@ -98,16 +98,20 @@ async function readBody(request: Request, max = MAX_BODY_BYTES): Promise<ArrayBu
   return body
 }
 
-/** Not ok when something on a board is stuck and our agents couldn't be told, which only somebody outside can notice. */
+/** Not ok when a board is broken, or stuck without being able to tell our agents, which only somebody outside can notice. */
 async function health(env: IdeaBoardEnv): Promise<Response> {
-  const untold: string[] = []
+  const stuck: string[] = []
   for (const app of Object.keys(BOARDS)) {
-    const board = env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never)
-    const response = await board.fetch(new Request(`https://idea-board/v1/agents/boards/${app}/untold`))
-    if ((await response.json() as { untold: boolean }).untold) untold.push(app)
+    try {
+      const response = await env.IDEA_BOARDS.get(env.IDEA_BOARDS.idFromName(app) as never).fetch(new Request(`https://idea-board/v1/agents/boards/${app}/untold`))
+      if ((await response.json() as { untold?: boolean }).untold === false) continue
+    } catch (error) {
+      logEvent({ level: "error", component: "idea-board", event: "no_board", message: "a board couldn't be reached", meta: { app, reason: String(error) } })
+    }
+    stuck.push(app)
   }
-  const ok = untold.length === 0
-  return Response.json({ ok, service: "ouro-idea-board", ...(ok ? {} : { untold }) }, { status: ok ? 200 : 503 })
+  const ok = stuck.length === 0
+  return Response.json({ ok, service: "ouro-idea-board", ...(ok ? {} : { stuck }) }, { status: ok ? 200 : 503 })
 }
 
 export function createIdeaBoardWorker(now: () => number = Date.now, fetcher: Fetch = fetch) {
@@ -212,6 +216,7 @@ export class BoardHandler {
         logEvent({ level: "warn", component: "idea-board", event: "not_read", message: "an idea couldn't be read yet", meta: { reason: badForm ? error.message : String(error).match(/\b\d{4}\b/)?.[0] ?? "unknown" } })
       }
     }
+    this.board.noteBuilding()
     this.board.goAhead()
     this.board.letGo()
     await this.callAgents()

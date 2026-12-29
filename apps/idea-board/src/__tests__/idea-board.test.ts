@@ -1400,7 +1400,10 @@ describe("a yes becomes an issue", () => {
     await hub.later()
     expect(await place()).toBe("idea")
     expect(hub.issue.assignees).toEqual([])
+    expect(hub.issue).toMatchObject({ state: "closed", state_reason: "not_planned" })
+    expect(it.stuck).toMatchObject([{ title: "rehearsal's idea board: a yes came back without being built", state: "open" }])
     // Somebody else has a go, and it works.
+    hub.reopen()
     hub.issue.assignees.push("another")
     hub.comment("Mine now")
     await hub.later()
@@ -1493,6 +1496,29 @@ describe("a yes becomes an issue", () => {
     it.pass(MINUTE)
     await it.read()
     expect(it.stuck).toHaveLength(2)
+    // One somebody deleted has nothing left to close.
+    await it.ok("POST", `/ideas/${ideaId("snake")}/report`, "cat")
+    it.pass(HOUR)
+    await it.read()
+    expect(it.stuck).toHaveLength(3)
+    it.stuck.pop()
+    it.board.settle(ideaId("snake"), 1, { say: "stays" })
+    await it.read()
+    expect(it.board.flag("answers")).toBe(null)
+  })
+
+  it("counts from the first report, however many follow and whether or not they can be read", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    for (let i = 0; i < 4; i++) {
+      expect(it.stuck).toEqual([])
+      await it.ok("POST", `/ideas/${BRICK}/report`, `reporter${i}`)
+      await it.read(new Error("5000: broken"))
+      it.pass(HOUR / 4)
+    }
+    await it.read(new Error("5000: broken"))
+    expect(it.stuck).toHaveLength(1)
   })
 
   it("tells our agents when nothing is being built", async () => {
@@ -1514,6 +1540,13 @@ describe("a yes becomes an issue", () => {
     await hub.later()
     expect(titles()).toEqual([])
     it.pass(7 * 24 * HOUR)
+    await it.read()
+    expect(titles()).toEqual(late)
+    // Once it's in, the next has a day to be started.
+    hub.comment("Seen working everywhere")
+    await hub.later()
+    expect(titles()).toEqual([])
+    it.pass(24 * HOUR)
     await it.read()
     expect(titles()).toEqual(late)
   })
@@ -1547,12 +1580,23 @@ describe("a yes becomes an issue", () => {
     expect(it.stuck).toMatchObject([{ title: "rehearsal's idea board: a yes came back without being built" }])
     expect(it.stuck[0]!.body).toContain("\n- ourostack/duck#1\n")
     expect(await (await it.us("GET", "/rehearsal/waiting")).json()).toMatchObject({ waiting: [], back: [{ id: BRICK, round: 1, issue: 1 }] })
+    // Reopening it is enough, before anybody has taken it, and it's a while before nobody taking it counts.
+    it.pass(24 * HOUR)
+    hub.reopen()
+    await hub.later()
+    expect(it.stuck).toMatchObject([{ state: "closed" }])
+    hub.close("not_planned")
+    await hub.later()
+    expect(it.stuck.map(({ state }) => state)).toEqual(["closed", "open"])
     expect(await it.say(BRICK, { for: "back", say: "yes" })).toBe("bad_say")
+    await it.send("cat", "snake", "a snake that says hiss when you turn the wheel")
+    it.answer("snake", { say: "no", reason: "That one stays quiet." })
+    expect(await it.say(BRICK, { for: "back", say: "no", reason: "Somebody wants a snake that says hiss when you turn the wheel." })).toBe("quotes_another")
     expect(await it.say(BRICK, { for: "back", say: "no", reason: "It can't be done on a phone." })).toBe(true)
     await it.read()
     expect((await it.page("ann")).yours).toMatchObject([{ state: "no", answer: "It can't be done on a phone." }])
     expect((await it.page("bob")).others).toMatchObject([{ place: "no", answer: "It can't be done on a phone." }])
-    expect(it.stuck).toMatchObject([{ state: "closed" }])
+    expect(it.stuck.map(({ state }) => state)).toEqual(["closed", "closed"])
   })
 
   it("has our agents ask the owner, with how many want each", async () => {
@@ -1563,7 +1607,7 @@ describe("a yes becomes an issue", () => {
     it.answer("brick", { say: "deciding", job: JOB })
     await it.read()
     expect(it.stuck).toMatchObject([{ title: "rehearsal's idea board: the owner has something to decide" }])
-    expect(it.stuck[0]!.body).toContain("\n- Mark a missed day on the wheel (1 person wants it, waiting since 2027-01-15)\n")
+    expect(it.stuck[0]!.body).toContain("\n- \"Mark a missed day on the wheel\" (1 person wants it, waiting since 2027-01-15)\n")
     it.board.join(ideaId("snake"), 1, BRICK)
     it.pass(HOUR / 2)
     await it.send("cat", "duck", "a duck")
@@ -1578,6 +1622,16 @@ describe("a yes becomes an issue", () => {
     expect([it.stuck.length, looks()]).toEqual([2, before])
     expect(it.stuck[0]!.body).toContain("(2 people want it,")
     expect(JSON.stringify(it.stuck)).not.toMatch(/Elm/)
+    // GitHub refuses a body that's too long.
+    for (let i = 0; i < 51; i++) {
+      await it.send(`p${i}`, `many${i}`)
+      it.answer(`many${i}`, { say: "deciding", job: JOB })
+    }
+    it.pass(HOUR)
+    await it.read()
+    expect(it.stuck[0]!.body!.match(/^- "/gm)).toHaveLength(50)
+    expect(it.stuck[0]!.body).toContain("\n- and 2 more, in ")
+    for (let i = 0; i < 51; i++) it.answer(`many${i}`, { say: "no", reason: "Not this one." }, 1, "deciding")
     expect(await it.say(BRICK, { for: "owner", say: "no", reason: "Not this one." })).toBe(true)
     await it.read()
     expect(it.stuck[0]!.state).toBe("closed")
@@ -1595,7 +1649,7 @@ describe("a yes becomes an issue", () => {
     await keyless.read()
     expect(await health(keyless)).toEqual([200, { ok: true, service: "ouro-idea-board" }])
     keyless.pass(HOUR)
-    expect(await health(keyless)).toEqual([503, { ok: false, service: "ouro-idea-board", untold: ["rehearsal"] }])
+    expect(await health(keyless)).toEqual([503, { ok: false, service: "ouro-idea-board", stuck: ["rehearsal"] }])
     const it = building()
     await it.send("ann", "brick")
     for (let hours = 0; hours < 5; hours++) {
@@ -1603,6 +1657,11 @@ describe("a yes becomes an issue", () => {
       it.pass(HOUR)
     }
     expect((await health(it))[0]).toBe(200)
+    // A broken board can't open an issue about itself.
+    vi.spyOn(it.board, "untold").mockImplementationOnce(() => { throw new Error("broken") })
+    expect(await health(it)).toMatchObject([503, { stuck: ["rehearsal"] }])
+    const gone = { ...it, env: { ...it.env, IDEA_BOARDS: { idFromName: (name: string) => name, get: () => ({ fetch: async () => { throw new Error("gone") } }) } } }
+    expect(await health(gone)).toMatchObject([503, { stuck: ["rehearsal"] }])
   })
 
   it("asks GitHub about each person once, and only about a few", async () => {

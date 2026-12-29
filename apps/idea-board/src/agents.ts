@@ -87,7 +87,10 @@ export function answer(board: Board, id: string, body: Record<string, unknown>):
     return board.settle(id, round, given)
   }
   if (body.for === "back") {
-    return say === "no" ? board.turnDown(id, round, shown(body.reason, "reason", MAX_REASON)) : refuse("bad_say", "one that came back is answered with no; to try it again, reopen its issue")
+    if (say !== "no") refuse("bad_say", "one that came back is answered with no; to try it again, reopen its issue")
+    const reason = shown(body.reason, "reason", MAX_REASON)
+    checkUnshown(board, id, { say, reason })
+    return board.turnDown(id, round, reason)
   }
   if (body.for !== undefined && body.for !== "answer" && body.for !== "owner") refuse("bad_for", "for must be answer, owner, report or back")
   const from = body.for === "owner" ? "deciding" : "sent"

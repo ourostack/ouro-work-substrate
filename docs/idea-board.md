@@ -8,7 +8,7 @@ Three promises hold everywhere:
 - **People's words and photos live only here.** They never go in a log, an issue or a webhook. The companies in `readBy` are the ones whose AI reads them. While an idea is answered, its words and photo are also on a temporary machine at GitHub, which runs the job and is thrown away after it, so a privacy page has to name GitHub too. Taking an idea back deletes them here; Cloudflare can still restore the whole board to any moment of the past 30 days. Cloudflare runs every model that reads them. It [says](https://developers.cloudflare.com/workers-ai/platform/data-usage/) it never trains on them, and doesn't keep them once it has answered unless the law or its own agreements make it.
 - **Every call is safe to run twice**, so an app can retry after a lost connection.
 
-Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`, or 503 when something on a board named in `untold` has been stuck for two hours or more and [our agents couldn't be told](#when-something-is-stuck).
+Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service": "ouro-idea-board"}`, or 503 when a board named in `stuck` is broken, or has had something stuck for two hours and [couldn't tell our agents](#when-something-is-stuck).
 
 ## Add an app
 
@@ -152,7 +152,7 @@ An idea is in once somebody has seen it working in the app people have. A merged
 
 It counts when it's the last line of a comment, outside any code block, by somebody who can change the repository, since the issue was last reopened. An issue that's still open is closed as completed. A name that's longer than 60 characters, or has a link, an address or a phone number in it, is left out and there's nowhere to open. When a line starts right but can't be read, the Worker logs `line_unread`.
 
-If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, nobody is assigned any more, and the Worker logs `idea_back`. Nobody was told it was in. The same happens when somebody closes the issue without building it, and reopening that one starts it afresh.
+If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, the issue is closed with nobody assigned, and the Worker logs `idea_back`. Nobody was told it was in. The same happens when somebody closes the issue without building it. Our agents are [told it came back](#when-something-is-stuck), and reopening the issue starts it afresh.
 
 ## When something is stuck
 
@@ -161,8 +161,8 @@ The board opens an issue here, in ourostack/ouro-work-substrate, where our agent
 | Kind | When |
 | --- | --- |
 | Answers | An idea or a report has waited an hour |
-| Building | A yes has had no issue for an hour, yeses have waited a day with none being built, or one has been with somebody for a week |
-| Came back | Straight away, when an issue is closed without building it or an idea didn't work in the app twice |
+| Building | A yes has had no issue for an hour, yeses are waiting and none has been built for a day, or one has been with somebody for a week |
+| Came back | Straight away, when an issue is closed without building it or an idea didn't work in the app twice, until that issue is reopened or the yes is turned down |
 | The owner | Straight away, when something is left to the owner. Whoever takes it looks up what the owner has said, and asks them about the rest |
 
 A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only the first kind counts there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
