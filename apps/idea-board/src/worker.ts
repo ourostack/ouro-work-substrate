@@ -225,8 +225,7 @@ export class BoardHandler {
     await this.callAgents()
     const repo = this.buildsIn()
     if (repo !== null) await keepIssues(this.board, () => this.issues(repo), this.now)
-    const news = this.newsGoesTo()
-    if (news !== null) await tellPeople(this.board, news, this.fetcher, this.now)
+    await tellPeople(this.board, this.newsGoesTo(), this.fetcher, this.now)
     // Last, so what the above has just sorted out isn't stuck.
     await keepStuck(this.board, this.board.app ?? "", repo, () => this.issues(STUCK_REPO), this.now)
     await this.wake()

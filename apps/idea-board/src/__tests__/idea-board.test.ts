@@ -1760,13 +1760,14 @@ describe("telling people on their phones", () => {
   const TO = (who: string) => `to-${who}`.padEnd(32, "x")
   const NEWS = "https://app.example.test/ideas/news"
   function told() {
-    const calls: { to: string; kind: string; ideas: string[] }[] = []
+    const calls: { to: string }[] = []
     const server = { answer: (_to: string): Response | Promise<Response> => new Response("ok") }
+    const boards: Record<string, BoardConfig> = { rehearsal: { owner: "nobody", repo: "none/none", builds: false, news: NEWS } }
     const it = service({
-      boards: { rehearsal: { owner: "nobody", repo: "none/none", builds: false, news: NEWS } },
+      boards,
       github: async (url, init) => {
         expect(url).toBe(NEWS)
-        const body = JSON.parse(init!.body as string) as (typeof calls)[number]
+        const body = JSON.parse(init!.body as string) as { to: string }
         calls.push(body)
         return server.answer(body.to)
       },
@@ -1775,10 +1776,12 @@ describe("telling people on their phones", () => {
     /** What went out since last time. */
     const heard = async () => {
       await it.read()
-      return calls.splice(0)
+      return calls.splice(0).sort((a, b) => a.to.localeCompare(b.to))
     }
-    return { ...it, server, tell, heard }
+    return { ...it, server, boards, tell, heard }
   }
+  // All an app's server ever gets: which ideas they were would let it look up who sent what.
+  const has = (who: string, kind: "answer" | "in" = "answer", update = false) => ({ to: TO(who), kind, update })
 
   it("tells its sender the answer once, and whoever wanted it only when it's in", async () => {
     const { board, send, answer, want, tell, heard, pass, alarms, now } = told()
@@ -1789,7 +1792,7 @@ describe("telling people on their phones", () => {
     await want("bob", "brick")
     await tell("bob", "?version=1.3")
     await want("cat", "brick")
-    expect(await heard()).toEqual([{ to: TO("ann"), kind: "answer", ideas: [BRICK] }])
+    expect(await heard()).toEqual([has("ann")])
     board.building(BRICK)
     expect(await heard()).toEqual([])
     board.isIn(BRICK, "1.4", null)
@@ -1797,14 +1800,14 @@ describe("telling people on their phones", () => {
     expect(await heard()).toEqual([])
     expect(alarms.at(-1)).toBe(now() + 24 * HOUR)
     await tell("bob", "?version=1.4")
-    expect(await heard()).toEqual([{ to: TO("bob"), kind: "in", ideas: [BRICK] }])
+    expect(await heard()).toEqual([has("bob", "in")])
     pass(24 * HOUR)
-    expect(await heard()).toEqual([{ to: TO("ann"), kind: "in", ideas: [BRICK] }])
+    expect(await heard()).toEqual([has("ann", "in", true)])
     expect(await heard()).toEqual([])
   })
 
   it("says a no to both, puts one person's answers together, and leaves out what the owner is deciding", async () => {
-    const { send, answer, want, tell, heard } = told()
+    const { sql, send, answer, want, tell, heard } = told()
     for (const name of ["one", "two", "three"]) await send("ann", name)
     await tell("ann")
     await tell("bob")
@@ -1813,33 +1816,37 @@ describe("telling people on their phones", () => {
     answer("two")
     await want("bob", "two")
     answer("three", { say: "kept", reason: "It's unkind." })
-    expect(await heard()).toEqual([{ to: TO("ann"), kind: "answer", ideas: [ideaId("three"), ideaId("two")] }])
+    expect(await heard()).toEqual([has("ann")])
     answer("one", { say: "no", reason: "It would change what this is." }, 1, "deciding")
-    expect(await heard()).toEqual([{ to: TO("ann"), kind: "answer", ideas: [ideaId("one")] }])
+    expect(await heard()).toEqual([has("ann")])
+    // As when our agents turn down a yes that came back.
+    sql.exec("UPDATE ideas SET state = 'no', reason = 'It can''t be done.' WHERE id = ?", ideaId("two"))
+    expect(await heard()).toEqual([has("ann"), has("bob")])
   })
 
-  it("says nothing they've already seen, or that was there when they turned it on", async () => {
-    const { send, answer, see, reword, ok, tell, heard } = told()
-    await send("ann", "old")
-    answer("old")
-    await tell("ann")
+  it("says nothing they've already seen, and whatever they haven't when they turn it on", async () => {
+    const { send, answer, see, ok, tell, heard } = told()
     await send("ann", "brick")
     answer("brick", { ...YES, ask: true } as Answer)
     await see("ann", "brick", "asked")
+    await tell("ann")
     expect(await heard()).toEqual([])
-    await reword("ann", "brick", "a brick please")
-    answer("brick", { ...YES, ask: true } as Answer, 2)
-    expect(await heard()).toMatchObject([{ kind: "answer", ideas: [BRICK] }])
     // Saying yes to it isn't news to whoever said it.
     await ok("POST", `/ideas/${BRICK}/yes`, "ann")
-    // A new address, after their app was put on again, doesn't lose what they haven't heard.
-    await send("ann", "late")
+    expect(await heard()).toEqual([])
+    // Bob's answer came while his phone was asking whether it may send him notifications.
+    await send("bob", "late")
     answer("late")
-    await tell("ann", "", TO("again"))
-    expect(await heard()).toEqual([{ to: TO("again"), kind: "answer", ideas: [ideaId("late")] }])
+    await tell("bob")
+    expect(await heard()).toEqual([has("bob")])
+    // The app was put on again: that phone is somebody new, and hears nothing about before.
+    await send("bob", "later")
+    answer("later")
+    await tell("bobby", "", TO("bob"))
+    expect(await heard()).toEqual([])
   })
 
-  it("tells two people who sent the same thing each about their own, once", async () => {
+  it("tells two people who sent the same thing, and once whoever wanted it and then sent it too", async () => {
     const { board, send, want, answer, ok, tell, heard } = told()
     await send("ann", "first")
     await send("bob", "second")
@@ -1847,40 +1854,90 @@ describe("telling people on their phones", () => {
     await tell("bob")
     board.join(ideaId("second"), 1, ideaId("first"))
     answer("first", { ...YES, ask: true } as Answer)
-    expect(await heard()).toEqual([{ to: TO("ann"), kind: "answer", ideas: [ideaId("first")] }])
+    expect(await heard()).toEqual([has("ann")])
     await ok("POST", `/ideas/${ideaId("first")}/yes`, "ann")
-    expect(await heard()).toEqual([{ to: TO("bob"), kind: "answer", ideas: [ideaId("second")] }])
-    // Cat wanted it and then sent it too: she hears about her own.
+    expect(await heard()).toEqual([has("bob")])
     await want("cat", "first")
     await send("cat", "third")
     await tell("cat")
     board.join(ideaId("third"), 1, ideaId("first"))
     board.building(ideaId("first"))
     board.isIn(ideaId("first"), null, null)
-    expect((await heard()).filter(({ to }) => to === TO("cat"))).toMatchObject([{ kind: "in", ideas: [ideaId("third")] }])
+    expect((await heard()).filter(({ to }) => to === TO("cat"))).toEqual([has("cat", "in")])
+    expect(await heard()).toEqual([])
   })
 
-  it("tries again in a minute when the app's server can't take it, and says so once that's lasted an hour", async () => {
-    const { board, send, answer, see, tell, server, heard, now, pass, alarms } = told()
+  it("tries again when the app's server can't take it, and says so once that's lasted an hour", async () => {
+    const { board, boards, send, answer, see, tell, server, heard, now, pass, alarms } = told()
     for (const who of ["ann", "bob"]) {
       await send(who, who)
       await tell(who)
       answer(who)
     }
     server.answer = (to) => to === TO("ann") ? new Response(null, { status: 500 }) : new Response("ok")
+    const began = now()
     expect(await heard()).toHaveLength(2)
-    expect(alarms.at(-1)).toBe(now() + MINUTE)
-    expect(await heard()).toEqual([])
-    pass(MINUTE)
-    server.answer = () => Promise.reject(new Error("no route"))
-    expect(await heard()).toMatchObject([{ to: TO("ann") }])
+    for (const wait of [1, 1, 2, 4, 8, 10]) {
+      expect(alarms.at(-1)).toBe(now() + wait * MINUTE)
+      expect(await heard()).toEqual([])
+      pass(wait * MINUTE)
+      server.answer = () => Promise.reject(new Error("no route"))
+      expect(await heard()).toEqual([has("ann")])
+    }
     expect(output.join("")).toContain("no route")
     for (const secret of [TO("ann"), "a brick"]) expect(output.join("")).not.toContain(secret)
-    expect(board.stuck(false)).toEqual([expect.objectContaining({ kind: "news", at: now() - MINUTE + HOUR })])
+    const stuck = [expect.objectContaining({ kind: "news", at: began + HOUR })]
+    expect(board.stuck(false)).toEqual(stuck)
     // She looks for herself, so there's nothing left to send.
     await see("ann", "ann", "yes")
     expect(await heard()).toEqual([])
     expect(board.stuck(false)).toEqual([])
+
+    await send("ann", "more")
+    answer("more")
+    await heard()
+    expect(board.stuck(false)).toHaveLength(1)
+    delete boards.rehearsal!.news
+    expect(await heard()).toEqual([])
+    expect(board.stuck(false)).toEqual([])
+  })
+
+  it("never lets those it can't reach hold up the others", async () => {
+    const { board, send, server, heard } = told()
+    await send("ann", "brick")
+    for (let i = 0; i < 43; i++) {
+      const id = ideaId(`n${i}`)
+      board.send(id, personFor(`${i}`), "a brick", null)
+      board.answer(id, 1, YES)
+      board.sendNews(personFor(`${i}`), TO(`${i}`), null)
+    }
+    server.answer = () => new Response(null, { status: 500 })
+    const first = await heard()
+    expect(first).toHaveLength(42)
+    const second = await heard()
+    expect(second).toHaveLength(1)
+    expect(first).not.toContainEqual(second[0])
+  })
+
+  it("keeps nothing from news that was on its way when they changed or took back their idea", async () => {
+    const { board, send, answer, want, reword, ok, tell, heard, server, sql } = told()
+    await send("ann", "first")
+    await send("bob", "second")
+    board.join(ideaId("second"), 1, ideaId("first"))
+    answer("first")
+    await want("cat", "first")
+    await tell("ann")
+    await tell("bob")
+    server.answer = async (to) => {
+      if (to === TO("ann")) await ok("DELETE", `/ideas/${ideaId("first")}`, "ann")
+      else await reword("bob", "second", "a snake")
+      return new Response("ok")
+    }
+    expect(await heard()).toHaveLength(2)
+    expect([...sql.exec("SELECT * FROM told")]).toEqual([])
+    server.answer = () => new Response("ok")
+    answer("second", { ...YES, words: "a snake" } as Answer, 2)
+    expect(await heard()).toEqual([has("bob")])
   })
 
   it("stops when they turn it off, delete everything, or their app's server says the address has gone", async () => {
@@ -1898,7 +1955,7 @@ describe("telling people on their phones", () => {
       await ok("DELETE", "/ideas", "cat")
       return new Response("ok")
     }
-    expect((await heard()).map(({ to }) => to)).toEqual([TO("bob"), TO("cat")])
+    expect(await heard()).toEqual([has("bob"), has("cat")])
     expect(left()).toEqual([])
     expect(await heard()).toEqual([])
   })

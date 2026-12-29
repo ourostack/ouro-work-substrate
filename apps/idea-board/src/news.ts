@@ -1,38 +1,42 @@
 // Tells an app's own server that somebody has news, so it can send the notification in the app's words. Only people who
-// asked are told about, and it never says who they are or what anybody typed.
-import type { Board } from "./board"
+// asked are told about. It never says which ideas: anybody can read the board, so that would say who sent what.
+import type { Board, News } from "./board"
 import type { Fetch } from "./github"
 import { logEvent } from "./log"
 
-/** Cloudflare lets one alarm make only so many requests. The next alarm has the rest. */
-const AT_ONCE = 40
+/** Cloudflare lets one alarm make only so many requests, and six at a time. The next alarm has the rest. */
+const AT_MOST = 42
+const AT_ONCE = 6
 const PATIENCE_MS = 10 * 1000
-const FAILED_MS = 60 * 1000
 
-/** Sends what's due. What doesn't get through is tried again in a minute, so the same news can come twice. */
-export async function tellPeople(board: Board, url: string, fetcher: Fetch, now: () => number): Promise<void> {
-  const { due } = board.news()
-  // What didn't get through may have been looked at in the app since.
-  if (due.length === 0) return board.newsWent(null)
-  if (board.newsAt()! > now()) return
-  const answers = await Promise.all(due.slice(0, AT_ONCE).map(async (news): Promise<string | null> => {
-    try {
-      const { to, kind, ideas } = news
-      const response = await fetcher(url, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to, kind, ideas: ideas.map(({ id }) => id) }),
-        redirect: "manual", signal: AbortSignal.timeout(PATIENCE_MS),
-      })
-      await response.body?.cancel()
-      if (response.status === 410) board.noNews(news.person, to)
-      else if (response.ok) board.told(news)
-      else return String(response.status)
-      return null
-    } catch (error) {
-      return String(error)
-    }
-  }))
-  const failed = answers.filter((why) => why !== null)
-  board.newsWent(failed.length === 0 ? null : now() + FAILED_MS)
-  if (answers.length > failed.length) logEvent({ component: "idea-board", event: "news", message: "told an app's server who has news", meta: { app: board.app, people: answers.length - failed.length } })
-  if (failed.length > 0) logEvent({ level: "error", component: "idea-board", event: "news_failed", message: "an app's server didn't take somebody's news", meta: { app: board.app, people: failed.length, reason: failed[0] } })
+/** Null once the app's server has it, or why it doesn't. */
+async function tell(board: Board, url: string, news: News, fetcher: Fetch): Promise<string | null> {
+  const { person, to, kind, update } = news
+  try {
+    const response = await fetcher(url, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ to, kind, update }), redirect: "manual", signal: AbortSignal.timeout(PATIENCE_MS),
+    })
+    await response.body?.cancel()
+    if (response.status === 410) board.noNews(person, to)
+    else if (response.ok) board.told(news)
+    else throw new Error(String(response.status))
+    return null
+  } catch (error) {
+    board.untaken(person)
+    return String(error)
+  }
+}
+
+/** Sends what's due. A reply can be lost, so the same news can come twice. `url` is null for an app that doesn't take any. */
+export async function tellPeople(board: Board, url: string | null, fetcher: Fetch, now: () => number): Promise<void> {
+  const due = url === null ? [] : board.news().due
+  board.onlyFailing(new Set(due.map(({ person }) => person)))
+  const ready = due.filter(({ nextAt }) => nextAt <= now()).slice(0, AT_MOST)
+  const failed: string[] = []
+  for (let i = 0; i < ready.length; i += AT_ONCE) {
+    const answers = await Promise.all(ready.slice(i, i + AT_ONCE).map((news) => tell(board, url!, news, fetcher)))
+    failed.push(...answers.filter((why) => why !== null))
+  }
+  if (ready.length > failed.length) logEvent({ component: "idea-board", event: "news", message: "told an app's server who has news", meta: { app: board.app, sent: ready.length - failed.length } })
+  if (failed.length > 0) logEvent({ level: "error", component: "idea-board", event: "news_failed", message: "an app's server didn't take somebody's news", meta: { app: board.app, failed: failed.length, reason: failed[0] } })
 }

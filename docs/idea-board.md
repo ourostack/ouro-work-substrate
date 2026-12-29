@@ -79,23 +79,28 @@ Words can be 2,000 characters, and a photo 1,900,000 characters of base64.
 
 ## Telling people on their phones
 
-The app's own server sends the notification, because it already knows its people's phones. It never learns which board phone is whose or what anybody typed.
+The app's own server sends the notification, because it already knows its people's phones. The board tells it only that a phone has news. It never says about which idea, because anybody can read the board, so that would give away who sent what.
 
-1. The app's server makes up a random address for a phone, 32 to 200 letters, digits, `-` or `_`, and remembers which phone it's for.
-2. The app gives it to the board with `PUT /news {"to": "<address>"}`: at launch when they already get the app's notifications and haven't turned these off, or when they tap "Tell me on my phone". Send it at every launch with `?version=`. Whatever has already happened when it's first turned on isn't sent.
-3. When there's news, the board sends `POST` to the app's `news` address with `{"to", "kind", "ideas"}`, usually within seconds. `ideas` holds the ids of what it's about, so a tap can open the board there. The server writes the words and sends the notification.
+1. The app's server makes up a random address for each installed copy of the app, 32 to 200 letters, digits, `-` or `_`, and remembers which phone it's for.
+2. The app gives it to the board with `PUT /news {"to": "<address>"}`. Do this only for somebody who already gets the app's notifications and hasn't turned these off, or who taps "Tell me on my phone":
+   - straight after they first send or want something, because until then the phone has no id
+   - then at every launch, with `?version=`, because that's how the board learns the phone has the version an idea is in
+   - with `null` when they turn these off
+
+   After `DELETE /ideas`, don't call it again until they next send or want something. A 409 `no_news` means the app's server doesn't take news yet, as with `rehearsal`: carry on without.
+3. When there's news they haven't seen in the app, the board sends `POST` to the app's `news` address with `{"to", "kind", "update"}`, usually within seconds. The server writes the words and sends the notification, and a tap opens the board, which marks what's new.
 
 | `kind` | Who gets it | When |
 | --- | --- | --- |
 | `answer` | Whoever sent it | It's a yes, a question ("is that it?"), a no, or kept off the board |
-| `answer` | Whoever wanted it | It was a yes and has become a no |
-| `in` | Both | It's in: once their phone's `version` has it, or a day after the release |
+| `answer` | Whoever only wanted it | It was a yes and has become a no. So the words can't say "your idea" |
+| `in` | Both | It's in: once their phone's `version` has it, or a day after the release. `update` is true when they need the new version first |
 
-Several at once come as one `answer` and one `in`. Nobody is told twice, or about something they've already seen in the app.
+Several at once come as one `answer` and one `in`.
 
-The server answers 2xx once it has taken it, and 410 when the address is no good any more, which makes the board forget it. After anything else, or 10 seconds, the board tries again every minute. The same news can come twice when a reply is lost, so send each `kind` with a collapse id of its own.
+The server answers 2xx once it has taken it, and 410 when the address is no good any more, which makes the board forget it. After anything else, or 10 seconds, the board tries that person again after a minute, then waits longer each time, up to 10 minutes. The same news can come twice when a reply is lost, so send each `kind` with a collapse id of its own.
 
-Whoever knows an address can send to that phone, so keep it out of logs. What they can send is only "there's news": the words are the server's own.
+Whoever knows an address can send to that phone, so keep it out of logs. All they can send is "there's news": the words are the server's own.
 
 ## How an idea is read
 
