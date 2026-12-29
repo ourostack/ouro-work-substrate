@@ -154,8 +154,18 @@ export interface ToBuild {
 }
 
 /** A kind of thing that has stopped, or will have at `at`. */
+/** One notification: this person has an answer, or something they wanted is in. */
+export interface News {
+  person: string
+  to: string
+  kind: "answer" | "in"
+  ideas: { id: string; root: string; round: number; said: Said }[]
+}
+
+type Said = "yes" | "no" | "in"
+
 export interface Stuck {
-  kind: "answers" | "builds" | "back" | "owner"
+  kind: "answers" | "news" | "builds" | "back" | "owner"
   at: number
   /** What our agents are told about each. Public, so never anything somebody typed. */
   lines: string[]
@@ -261,6 +271,10 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS back (key TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // The issue that tells our agents each kind of thing that's stuck.
     sql.exec("CREATE TABLE IF NOT EXISTS flags (kind TEXT PRIMARY KEY, key TEXT NOT NULL, begun INTEGER NOT NULL, number INTEGER, looked_at INTEGER NOT NULL) WITHOUT ROWID")
+    // Where to send a person's news, for those who asked, and the version their phone last had.
+    sql.exec("CREATE TABLE IF NOT EXISTS news (person TEXT PRIMARY KEY, send_to TEXT NOT NULL, version TEXT) WITHOUT ROWID")
+    // What each has been told on their phone about an idea: yes, no or in.
+    sql.exec("CREATE TABLE IF NOT EXISTS told (idea TEXT, person TEXT, said TEXT, PRIMARY KEY (idea, person, said)) WITHOUT ROWID")
     // The app this board is, and when it last asked GitHub anything.
     sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
@@ -379,7 +393,7 @@ export class Board {
   /** Everything this phone ever sent, wanted, saw or reported. */
   forget(person: string): void {
     for (const { id } of this.mine(person)) this.takeBack(id, person)
-    for (const table of ["wants", "shown", "reports"]) this.sql.exec(`DELETE FROM ${table} WHERE person = ?`, person)
+    for (const table of ["wants", "shown", "reports", "told", "news"]) this.sql.exec(`DELETE FROM ${table} WHERE person = ?`, person)
   }
 
   /** One picture, as base64 PNG. Its name can't be guessed, so whoever has it was shown it. */
@@ -767,6 +781,78 @@ export class Board {
     return true
   }
 
+  // Telling people on their phones
+
+  /** This person wants their news sent to `to`, which their app's server made up. */
+  sendNews(person: string, to: string, version: string | null): void {
+    const first = [...this.sql.exec("SELECT person FROM news WHERE person = ?", person)].length === 0
+    this.sql.exec("INSERT OR REPLACE INTO news (person, send_to, version) VALUES (?, ?, ?)", person, to, version)
+    // They have the app open, so what's there already isn't news.
+    if (first) for (const news of this.news().due) if (news.person === person) this.told(news)
+  }
+
+  /** They don't want it any more, or `to` leads nowhere now. */
+  noNews(person: string, to?: string): void {
+    this.sql.exec("DELETE FROM news WHERE person = ? AND send_to = COALESCE(?, send_to)", person, to ?? null)
+  }
+
+  /** Remembers which version a phone that's told things has, because something is in only once its version has it. */
+  phoneHas(person: string, version: string): void {
+    this.sql.exec("UPDATE news SET version = ? WHERE person = ? AND version IS NOT ?", version, person, version)
+  }
+
+  /** What people who asked haven't been told or seen, and when each thing that isn't in their version yet counts as in. */
+  news(): { due: News[]; later: number[] } {
+    const said = (state: string) => `CASE ${state} WHEN 'in' THEN 'in' WHEN 'no' THEN 'no' WHEN 'kept' THEN 'no' WHEN 'idea' THEN 'yes' WHEN 'building' THEN 'yes' WHEN 'asked' THEN 'yes' END`
+    const waiting = [...this.sql.exec(`SELECT own.person AS person, own.idea AS id, own.mine AS mine, root.id AS root, news.send_to AS send_to, news.version AS version
+      FROM (SELECT person, id AS idea, COALESCE(joined_to, id) AS root, 1 AS mine FROM ideas UNION ALL SELECT person, idea, idea, 0 FROM wants) AS own
+      JOIN news ON news.person = own.person JOIN ideas AS root ON root.id = own.root
+      WHERE root.state NOT IN ('sent', 'deciding') AND (own.mine = 1 OR root.state IN ('in', 'no'))
+        AND NOT EXISTS (SELECT 1 FROM told WHERE told.idea = own.idea AND told.person = own.person AND said = ${said("root.state")})
+        AND NOT EXISTS (SELECT 1 FROM shown WHERE shown.idea = own.idea AND shown.person = own.person AND shown.state <> 'asked' AND ${said("shown.state")} = ${said("root.state")})
+      ORDER BY root.moved_at, own.idea`)] as { person: string; id: string; mine: number; root: string; send_to: string; version: string | null }[]
+    const due = new Map<string, News>()
+    const later: number[] = []
+    for (const { person, id, mine, root: rootId, send_to: to, version } of waiting) {
+      const [root] = this.rows("id = ?", rootId) as [Row]
+      const [row] = id === rootId ? [root] : this.rows("id = ?", id) as [Row]
+      if (mine === 0 && (this.ownsInto(id, person) || !this.canSee(root, person))) continue
+      const state = this.stateFor(row, root, { person, version })
+      if (root.state === "in" && state !== "in") later.push(root.moved_at + DAY_MS)
+      const said: Said | null = state === "sent" ? null : state === "in" ? "in" : state === "no" || state === "kept" ? "no" : "yes"
+      if (said === null || !this.isNews(id, person, state, mine === 1) || [...this.sql.exec("SELECT 1 FROM told WHERE idea = ? AND person = ? AND said = ?", id, person, said)].length > 0) continue
+      const kind = said === "in" ? "in" : "answer"
+      const news = due.get(`${kind} ${person}`) ?? { person, to, kind, ideas: [] }
+      news.ideas.push({ id, root: rootId, round: root.round, said })
+      due.set(`${kind} ${person}`, news)
+    }
+    return { due: [...due.values()], later }
+  }
+
+  /** It got there. An idea whose words changed meanwhile will have a new answer, which is news again. */
+  told({ person, ideas }: News): void {
+    for (const { id, root, round, said } of ideas) {
+      // Nothing is kept about somebody who deleted everything, or took this back, while it was on its way.
+      this.sql.exec(
+        `INSERT OR IGNORE INTO told (idea, person, said) SELECT ideas.id, news.person, ? FROM ideas, news
+          WHERE ideas.id = ? AND news.person = ? AND EXISTS (SELECT 1 FROM ideas AS root WHERE root.id = ? AND root.round = ?)`, said, id, person, root, round,
+      )
+    }
+  }
+
+  /** How the last try went: `again` is when to try once more, or null when everything got there. */
+  newsWent(again: number | null): void {
+    this.setFact("news_held", again)
+    this.setFact("news_failing", again === null ? null : this.fact("news_failing") ?? this.now())
+  }
+
+  /** When there's next something to tell anybody, or null when there's nothing. */
+  newsAt(): number | null {
+    const { due, later } = this.news()
+    const at = [...(due.length > 0 ? [0] : []), ...later]
+    return at.length === 0 ? null : Math.max(Math.min(...at), (this.fact("news_held") as number | null) ?? 0)
+  }
+
   // What has stopped
 
   /** Yeses whose issue was closed without building them, or that didn't work in the app twice, until it's opened again. */
@@ -781,6 +867,8 @@ export class Board {
     const all: { kind: Stuck["kind"]; at: number[]; lines?: string[] }[] = [
       { kind: "answers", at: first([...this.unanswered(), ...this.rows(UNSETTLED).map(({ id }) => this.reportedAt(id))], HOUR_MS) },
     ]
+    const failing = this.fact("news_failing") as number | null
+    if (failing !== null) all.push({ kind: "news", at: [failing + HOUR_MS] })
     if (builds) {
       const back = this.cameBack()
       const yeses = this.rows("state = 'idea' AND joined_to IS NULL").filter(({ id }) => !back.some((one) => one.id === id))
@@ -1087,7 +1175,7 @@ export class Board {
       `UPDATE ideas SET words = ?, board_words = NULL, line = NULL, drawing = NULL, says = NULL, reason = NULL, joined_to = NULL, bug = 0,
         state = 'sent', round = round + 1, sent_at = ?, moved_at = ? WHERE id = ?`, words, this.now(), this.now(), id,
     )
-    for (const table of ["shown", "forms", "jobs", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["shown", "told", "forms", "jobs", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.readSoon(id)
   }
 
@@ -1099,7 +1187,7 @@ export class Board {
   private remove(row: Row): void {
     const { id } = row
     for (const table of ["photos", "to_read", "forms", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
-    this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
+    for (const table of ["shown", "told"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ? AND person = ?`, id, row.person)
     if (row.joined_to === null) {
       // A yes that was turned down stays for those who wanted it, who may not have heard yet.
       const wanted = [...this.sql.exec("SELECT 1 FROM wants WHERE idea = ? LIMIT 1", id)].length > 0
@@ -1112,7 +1200,7 @@ export class Board {
         this.rubOut(row)
       } else this.handOver(row)
     }
-    for (const table of ["wants", "shown", "reports", "looked", "jobs"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
+    for (const table of ["wants", "shown", "told", "reports", "looked", "jobs"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM ideas WHERE id = ?", id)
   }
 

@@ -16,6 +16,10 @@ const SAYS: Record<Stuck["kind"], { title: string; body: string }> = {
     title: "an idea or a report has waited over an hour for an answer",
     body: `Somebody sent an idea, or reported one, and has heard nothing. Look at the newest runs of \`decide-ideas.yml\` and at the \`ouro-idea-board\` Worker's log, fix what stopped it, and check that the answer goes out. Until it's fixed you can answer by hand. ${DOOR}`,
   },
+  news: {
+    title: "people aren't hearing on their phones",
+    body: "The app's own server hasn't taken somebody's news for over an hour. The `ouro-idea-board` Worker's log says why, as `news_failed`. Fix that server, or the address in `apps/idea-board/src/boards.ts`. Nothing is lost: what's waiting goes out by itself.",
+  },
   builds: {
     title: "nothing is being built",
     body: "A yes has had no issue for an hour, or yeses have waited a day with nobody building any of them, or one has been with somebody for a week. The app's repository has their issues, opened by `ouro-idea-boards[bot]`. Find out why the hand-out isn't giving them to anybody, or why whoever has one stopped, and get them moving.",

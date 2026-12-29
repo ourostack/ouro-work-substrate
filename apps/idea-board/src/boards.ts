@@ -6,6 +6,8 @@ export interface BoardConfig {
   repo: string
   /** Whether a yes becomes an issue there. */
   builds: boolean
+  /** Where on the app's own server its people's news goes. Without one, the board can't tell anybody on their phone. */
+  news?: string
 }
 
 export const BOARDS: Record<string, BoardConfig> = {
