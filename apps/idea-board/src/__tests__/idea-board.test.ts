@@ -996,7 +996,7 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string
 
 describe("a yes becomes an issue", () => {
-  interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number }
+  interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number; comments?: unknown[]; events?: unknown[] }
 
   /** An app's issues at GitHub. `fail` answers a call with a status, or does it and loses the reply. */
   function building() {
@@ -1020,6 +1020,8 @@ describe("a yes becomes an issue", () => {
         if (fail) throw new Error("the connection was lost")
         return Response.json(value)
       }
+      const about = url.pathname.match(/\/issues\/(\d+)\/(comments|events)$/)
+      if (about) return reply(issues.find((one) => one.number === Number(about[1]))![about[2] as "comments" | "events"] ?? [])
       const number = Number(url.pathname.match(/\/issues\/(\d+)$/)?.[1])
       const issue = issues.find((one) => one.number === number)
       if (method === "POST") {
@@ -1201,7 +1203,7 @@ describe("a yes becomes an issue", () => {
     await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
     await it.read()
     expect(it.issues).toMatchObject([{ state: "open" }])
-    it.board.taken(1)
+    it.board.building(ideaId("same"))
     it.board.isIn(ideaId("same"), null, null)
     await it.ok("DELETE", `/ideas/${ideaId("same")}`, "bob")
     await it.read()
@@ -1287,6 +1289,106 @@ describe("a yes becomes an issue", () => {
     const asked = it.calls.length
     await it.read()
     expect(it.calls).toHaveLength(asked)
+  })
+
+  /** What people do to an issue on GitHub. */
+  const onGitHub = (it: ReturnType<typeof building>, number = 1) => {
+    const issue = it.issues[number - 1]!
+    const touch = (to: Partial<Fake>) => Object.assign(issue, to, { touched: it.now() })
+    const iso = () => new Date(it.now()).toISOString()
+    return {
+      issue,
+      close: (state_reason = "completed") => touch({ state: "closed", state_reason }),
+      comment: (body: string | null, author_association = "OWNER") => touch({ comments: [...issue.comments ?? [], { created_at: iso(), author_association, body }] }),
+      reopen: () => touch({ state: "open", state_reason: "reopened", events: [...issue.events ?? [], { event: "closed", created_at: iso() }, { event: "reopened", created_at: iso() }] }),
+      later: async () => { it.pass(6 * MINUTE); await it.read() },
+    }
+  }
+
+  it("says an idea is in once one of ours has seen it working in the app, and where", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    expect(hub.issue.body).toContain("Seen working in 1.42 at some.name, the new thing")
+    hub.close()
+    await hub.later()
+    expect((await it.page("bob")).others).toMatchObject([{ place: "building" }])
+    hub.comment("Seen working in 1.4 at wheel.brick, the brick", "NONE")
+    hub.comment(null)
+    hub.comment("It isn't out yet. I'll say when it's Seen working in 1.4.")
+    await hub.later()
+    expect((await it.page("bob", "?version=1.4")).others).toMatchObject([{ place: "building" }])
+    hub.comment("Tried 1.3 and 1.4.2 on a phone.\r\n\r\n`Seen working in 1.4.2 at wheel.brick, the brick`\r\n")
+    await hub.later()
+    expect(await stateOf(it, "ann")).toBe("yes")
+    expect((await it.page("ann", "?version=1.4.2")).yours).toMatchObject([{ state: "in", spot: "wheel.brick", unseen: true }])
+    expect((await it.page("cat", "?version=1.5")).new).toEqual({ id: BRICK, spot: "wheel.brick", name: "the brick" })
+    // Nothing more is asked about it, and nobody wanting it any more leaves its issue as it is.
+    const asked = it.calls.length
+    await hub.later()
+    expect(it.calls).toHaveLength(asked)
+  })
+
+  it("takes nowhere to open, a website, and a name that would send people somewhere", async () => {
+    const it = building()
+    for (const [name, said] of [["one", "Seen working in v2.0."], ["two", "Seen working everywhere"], ["three", "seen working everywhere at wheel.hat, see evil.example @me"]] as const) {
+      await it.yes(name, name)
+      await it.read()
+      const hub = onGitHub(it, it.issues.length)
+      hub.close()
+      hub.comment(said)
+      await hub.later()
+      expect((await it.page(name, "?version=2.0")).yours).toMatchObject([{ state: "in", spot: null }])
+    }
+  })
+
+  it("puts an idea back when it didn't work in the app twice, and takes only what was said since", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    const place = async () => (await it.page("bob")).others[0]!.place
+    hub.issue.assignees.push("builder")
+    hub.close()
+    hub.comment("Seen working in 1.4")
+    it.pass(MINUTE)
+    hub.reopen()
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.close()
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.reopen()
+    it.fails.push({ method: "PATCH", as: 500 })
+    await hub.later()
+    expect(await place()).toBe("building")
+    await hub.later()
+    expect(await place()).toBe("idea")
+    expect(hub.issue.assignees).toEqual([])
+    // Somebody else has a go, and it works.
+    hub.issue.assignees.push("another")
+    hub.comment("Mine now")
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.close()
+    hub.comment("Seen working everywhere")
+    await hub.later()
+    expect(await stateOf(it, "ann")).toBe("in")
+  })
+
+  it("isn't being built when somebody closed its issue as not planned", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    hub.close("not_planned")
+    hub.comment("Seen working everywhere")
+    await hub.later()
+    expect((await it.page("bob")).others).toMatchObject([{ place: "idea" }])
   })
 
   it("opens nothing for a board that doesn't build, or without the App's key", async () => {

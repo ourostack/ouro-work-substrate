@@ -57,10 +57,22 @@ export async function startDeciding(privateKey: string, now: number, fetcher: Fe
   await github(fetcher, "POST", `/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, token, { ref: "main" })
 }
 
+/** What GitHub calls somebody who works on a repository. */
+const OURS = ["OWNER", "MEMBER", "COLLABORATOR"]
+
 export interface Issue {
   number: number
   open: boolean
   assigned: boolean
+  /** Why it's closed, or `reopened`. */
+  reason: string | null
+  body: string
+}
+
+export interface Comment {
+  at: number
+  /** Written by somebody who works on the repository. Anybody at all can comment on a public one. */
+  ours: boolean
   body: string
 }
 
@@ -73,35 +85,46 @@ export interface Issues {
   read(number: number): Promise<Issue | null>
   change(number: number, to: Record<string, unknown>): Promise<void>
   changedSince(since: number): Promise<Issue[]>
+  /** Oldest first. */
+  comments(number: number): Promise<Comment[]>
+  /** When it was reopened, each time. */
+  reopened(number: number): Promise<number[]>
 }
+
+type Raw = { number: number; state: string; state_reason?: string | null; assignees: unknown[]; body: string | null }
 
 export async function issuesIn(repo: string, privateKey: string, now: number, fetcher: Fetch): Promise<Issues> {
   const token = await narrowed(privateKey, now, fetcher, { repositories: [repo.split("/")[1]], permissions: { issues: "write" } })
   const at = `/repos/${repo}/issues`
-  const asIssue = (found: { number: number; state: string; assignees: unknown[]; body: string | null }): Issue =>
-    ({ number: found.number, open: found.state === "open", assigned: found.assignees.length > 0, body: found.body ?? "" })
-  const changedSince = async (since: number) => {
-    const all: Issue[] = []
+  const asIssue = (found: Raw): Issue =>
+    ({ number: found.number, open: found.state === "open", assigned: found.assignees.length > 0, reason: found.state_reason ?? null, body: found.body ?? "" })
+  const every = async <T>(path: string, asked: Record<string, string> = {}): Promise<T[]> => {
+    const all: T[] = []
     for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ state: "all", creator: LOGIN, since: new Date(since).toISOString(), sort: "created", direction: "asc", per_page: `${LISTED}`, page: `${page}` })
-      const found = await (await github(fetcher, "GET", `${at}?${query}`, token)).json() as Parameters<typeof asIssue>[0][]
-      all.push(...found.map(asIssue))
+      const found = await (await github(fetcher, "GET", `${path}?${new URLSearchParams({ ...asked, per_page: `${LISTED}`, page: `${page}` })}`, token)).json() as T[]
+      all.push(...found)
       if (found.length < LISTED) return all
     }
   }
+  const changedSince = async (since: number) =>
+    (await every<Raw>(at, { state: "all", creator: LOGIN, since: new Date(since).toISOString(), sort: "created", direction: "asc" })).map(asIssue)
   return {
     changedSince,
     open: async (title, body) => (await (await github(fetcher, "POST", at, token, { title, body })).json() as { number: number }).number,
     find: async (marker, since) => (await changedSince(since)).find(({ body }) => body.includes(marker))?.number ?? null,
     read: async (number) => {
       try {
-        return asIssue(await (await github(fetcher, "GET", `${at}/${number}`, token)).json() as Parameters<typeof asIssue>[0])
+        return asIssue(await (await github(fetcher, "GET", `${at}/${number}`, token)).json() as Raw)
       } catch (error) {
         if (error instanceof GitHubError && (error.status === 404 || error.status === 410)) return null
         throw error
       }
     },
     change: async (number, to) => { await github(fetcher, "PATCH", `${at}/${number}`, token, to) },
+    comments: async (number) => (await every<{ created_at: string; author_association: string; body: string | null }>(`${at}/${number}/comments`))
+      .map(({ created_at, author_association, body }) => ({ at: Date.parse(created_at), ours: OURS.includes(author_association), body: body ?? "" })),
+    reopened: async (number) => (await every<{ event: string; created_at: string }>(`${at}/${number}/events`))
+      .filter(({ event }) => event === "reopened").map(({ created_at }) => Date.parse(created_at)),
   }
 }
 

@@ -135,10 +135,24 @@ One secret starts this and opens the issues below, and it has no other copy. `GI
 A yes becomes an issue in the app's repository, where our agents take their work from ([`issues.ts`](../apps/idea-board/src/issues.ts)). It's opened at "Yes, that!", after a day without an answer, or straight away when nothing was asked. When several are ready, the one most people wait for is opened first.
 
 - **What it says**: the `job` from the answer, whether it's something broken, and how many people wait for it. It never holds what the person typed, the line they were shown (which may repeat their words), their photo or anything about them.
-- **When somebody is assigned**, the board says it's being made. It asks GitHub every five minutes while an issue waits for somebody. Until then the number of people is brought up to date once an hour.
+- **When somebody is assigned**, the board says it's being made. It asks GitHub every five minutes what has changed, until the idea is in. Until somebody is assigned the number of people is brought up to date once an hour.
 - **When nobody wants it any more**, because everybody who did took it back or it was kept off the board, the issue is closed as not planned. If somebody else asked for the same thing, it stays open for them. Once an idea is in the app, its issue is left alone.
 - **When GitHub can't be reached**, the Worker logs `issue_failed` and tries again in a minute. Each issue carries a key, so one whose number never came back is found instead of opened twice.
 
+## How it's known to be in
+
+An idea is in once somebody has seen it working in the app people have. A merged fix or a closed issue isn't enough. After a release, whoever works through the app's `see-it-working` list tries each fix and comments on its issue. The issue asks them to end that comment with one line:
+
+| The line | What the app does |
+|---|---|
+| `Seen working in 1.42 at wheel.brick, the brick` | Tells people whose copy is 1.42 or newer, and everybody after a day. It opens at `IdeasSpot("wheel.brick")`, and "New: the brick" shows there |
+| `Seen working in 1.42` | The same, with nowhere to open |
+| `Seen working everywhere` | Tells everybody at once. This is for a website |
+
+It counts when the issue is closed as completed and the comment is by an owner, member or collaborator of the repository, since the issue was last reopened. A name with a link, an address or a phone number in it is left out.
+
+If it doesn't work, they reopen the issue and it goes back to be built. The second time, the board says it's an idea again, nobody is assigned any more, and the Worker logs `idea_back`. Nobody was told it was in.
+
 ## What isn't here yet
 
-Asking the owner, trying, telling people it's in and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
+Asking the owner, phone notifications and the clocks that notice something is stuck come next, in [ourostack/ouro-work-substrate#1193](https://github.com/ourostack/ouro-work-substrate/issues/1193). No app's people get a board until they're in.
