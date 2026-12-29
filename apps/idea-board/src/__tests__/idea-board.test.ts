@@ -996,7 +996,7 @@ const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 20
 const pem = privateKey.export({ type: "pkcs8", format: "pem" }) as string
 
 describe("a yes becomes an issue", () => {
-  interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number }
+  interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number; comments?: unknown[]; events?: unknown[] }
 
   /** An app's issues at GitHub. `fail` answers a call with a status, or does it and loses the reply. */
   function building() {
@@ -1004,6 +1004,8 @@ describe("a yes becomes an issue", () => {
     const fails: { method: string; as: number | "lost" }[] = []
     const calls: { method: string; path: string; body: any }[] = []
     const during: (() => unknown)[] = []
+    /** Runs while GitHub is asked what was said about an issue. */
+    const meanwhile: (() => unknown)[] = []
     let clock = () => 0
     const github: Fetch = async (address, init) => {
       const url = new URL(address)
@@ -1020,6 +1022,11 @@ describe("a yes becomes an issue", () => {
         if (fail) throw new Error("the connection was lost")
         return Response.json(value)
       }
+      const about = url.pathname.match(/\/issues\/(\d+)\/(comments|events)$/)
+      const login = url.pathname.match(/\/collaborators\/([^/]+)\/permission$/)?.[1]
+      if (login) return login === "gone" ? new Response(null, { status: 404 }) : reply({ permission: { owner: "admin", builder: "write" }[login] ?? "read" })
+      if (about) await meanwhile.shift()?.()
+      if (about) return reply(issues.find((one) => one.number === Number(about[1]))![about[2] as "comments" | "events"] ?? [])
       const number = Number(url.pathname.match(/\/issues\/(\d+)$/)?.[1])
       const issue = issues.find((one) => one.number === number)
       if (method === "POST") {
@@ -1040,7 +1047,7 @@ describe("a yes becomes an issue", () => {
       await made.send(who, name, words)
       made.answer(name, { ...(YES as Extract<Answer, { say: "yes" }>), words: null, ...given })
     }
-    return { ...made, issues, fails, calls, during, yes, asks: (method: string) => calls.filter((call) => call.method === method && call.path.includes("/issues")).length }
+    return { ...made, issues, fails, calls, during, meanwhile, yes, asks: (method: string) => calls.filter((call) => call.method === method && call.path.includes("/issues")).length }
   }
   const stateOf = async ({ page }: Pick<ReturnType<typeof service>, "page">, who: string) => (await page(who)).yours[0]!.state
 
@@ -1201,7 +1208,7 @@ describe("a yes becomes an issue", () => {
     await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
     await it.read()
     expect(it.issues).toMatchObject([{ state: "open" }])
-    it.board.taken(1)
+    it.board.building(ideaId("same"))
     it.board.isIn(ideaId("same"), null, null)
     await it.ok("DELETE", `/ideas/${ideaId("same")}`, "bob")
     await it.read()
@@ -1287,6 +1294,185 @@ describe("a yes becomes an issue", () => {
     const asked = it.calls.length
     await it.read()
     expect(it.calls).toHaveLength(asked)
+  })
+
+  /** What people do to an issue on GitHub. */
+  const onGitHub = (it: ReturnType<typeof building>, number = 1) => {
+    const issue = it.issues[number - 1]!
+    const touch = (to: Partial<Fake>) => Object.assign(issue, to, { touched: it.now() })
+    const iso = () => new Date(it.now()).toISOString()
+    return {
+      issue,
+      close: (state_reason = "completed") => touch({ state: "closed", state_reason }),
+      comment: (body: string | null, login: string | null = "owner") => touch({ comments: [...issue.comments ?? [], { created_at: iso(), user: login && { login }, body }] }),
+      reopen: () => touch({ state: "open", state_reason: "reopened", events: [...issue.events ?? [], { event: "closed", created_at: iso() }, { event: "reopened", created_at: iso() }] }),
+      later: async () => { it.pass(6 * MINUTE); await it.read() },
+    }
+  }
+
+  it("says an idea is in once one of ours has seen it working in the app, and where", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    expect(hub.issue.body).toContain("`Seen working in <version> at <spot>, \"<name>\"`")
+    hub.close()
+    await hub.later()
+    expect((await it.page("bob")).others).toMatchObject([{ place: "building" }])
+    hub.comment("Seen working in 1.4 at wheel.brick, \"the brick\"", "stranger")
+    hub.comment("Seen working everywhere", null)
+    hub.comment("Seen working everywhere", "gone")
+    hub.comment(null)
+    // Copied out of the issue, or quoted before what they have to say.
+    hub.comment("Seen working in <version> at <spot>, \"<name>\"")
+    hub.comment("Once it ships, end with:\n```\nSeen working in 1.4\n```")
+    hub.comment("It crashed.\n<!-- a note\nSeen working in 1.4\n-->")
+    // A doubt isn't a yes, wherever it's put.
+    for (const doubt of [" at first, but it broke after a relaunch", " at first", " at wheel.brick, but not on my iPad", " at wheel.brick, \"the brick\", once the flag is on", " ".repeat(400)]) hub.comment(`Seen working in 1.4${doubt}`)
+    hub.comment("> Seen working in 1.4\n\nSeen working in 1.4\n\nThat's what I'll write once it's out.")
+    hub.comment("It isn't out yet. I'll say when it's Seen working in 1.4.")
+    await hub.later()
+    expect((await it.page("bob", "?version=1.4")).others).toMatchObject([{ place: "building" }])
+    hub.comment("Tried 1.3 and 1.4.2 on a phone.\r\n\r\n`Seen working in 1.4.2 at wheel.brick, \"the brick\"`\r\n\r\n<!--\r\na note\r\n-->\r\n")
+    await hub.later()
+    expect(await stateOf(it, "ann")).toBe("yes")
+    expect((await it.page("ann", "?version=1.4.2")).yours).toMatchObject([{ state: "in", spot: "wheel.brick", unseen: true }])
+    expect((await it.page("cat", "?version=1.5")).new).toEqual({ id: BRICK, spot: "wheel.brick", name: "the brick" })
+    // Nothing more is asked about it, and nobody wanting it any more leaves its issue as it is.
+    const asked = it.calls.length
+    await hub.later()
+    expect(it.calls).toHaveLength(asked)
+  })
+
+  it("takes nowhere to open, a website, and a name that would send people somewhere", async () => {
+    const it = building()
+    for (const [name, said] of [["one", "Seen working in v2.0."], ["two", "Seen working everywhere"], ["three", "seen working everywhere at wheel.hat, “see evil.example @me”"], ["four", "Seen working in 1.9 (1234)."], ["five", `Seen working in 1.9 at wheel.hat, "${"long ".repeat(20)}"`]] as const) {
+      await it.yes(name, name)
+      await it.read()
+      const hub = onGitHub(it, it.issues.length)
+      hub.close()
+      hub.comment(said)
+      await hub.later()
+      expect((await it.page(name, "?version=2.0")).yours).toMatchObject([{ state: "in", spot: null }])
+    }
+  })
+
+  it("puts an idea back when it didn't work in the app twice, and takes only what was said since", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    const place = async () => (await it.page("bob")).others[0]!.place
+    hub.issue.assignees.push("builder")
+    hub.close()
+    hub.comment("Seen working in 1.4")
+    it.pass(MINUTE)
+    hub.reopen()
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.close()
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.reopen()
+    it.fails.push({ method: "PATCH", as: 500 })
+    await hub.later()
+    expect(await place()).toBe("building")
+    await hub.later()
+    expect(await place()).toBe("idea")
+    expect(hub.issue.assignees).toEqual([])
+    // Somebody else has a go, and it works.
+    hub.issue.assignees.push("another")
+    hub.comment("Mine now")
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.close()
+    hub.comment("Seen working everywhere")
+    await hub.later()
+    expect(await stateOf(it, "ann")).toBe("in")
+  })
+
+  it("isn't being built when somebody closed its issue without building it, even while it's theirs", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.want("bob", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    const place = async () => (await it.page("bob")).others[0]!.place
+    hub.issue.assignees.push("builder")
+    await hub.later()
+    expect(await place()).toBe("building")
+    hub.close("not_planned")
+    await hub.later()
+    expect(await place()).toBe("idea")
+    expect(hub.issue.assignees).toEqual([])
+    hub.comment("Not this month")
+    await hub.later()
+    expect(await place()).toBe("idea")
+    // Reopening it is a fresh start, so it can still fail once.
+    hub.reopen()
+    await hub.later()
+    expect(await place()).toBe("idea")
+    hub.issue.assignees.push("another")
+    hub.close()
+    await hub.later()
+    hub.reopen()
+    await hub.later()
+    expect(await place()).toBe("building")
+    expect(hub.issue.assignees).toEqual(["another"])
+    // Whoever has it gives it up.
+    hub.issue.assignees.pop()
+    hub.comment("I can't get to this")
+    await hub.later()
+    expect(await place()).toBe("idea")
+  })
+
+  it("asks GitHub about each person once, and only about a few", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    for (let i = 0; i < 30; i++) hub.comment("Seen working everywhere", `stranger${i % 15}`)
+    await hub.later()
+    expect(it.calls.filter(({ path }) => path.includes("/collaborators/"))).toHaveLength(10)
+    expect(await stateOf(it, "ann")).toBe("yes")
+  })
+
+  it("takes the line on an issue that's still open, and closes it", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.read()
+    const hub = onGitHub(it)
+    // Somebody's doubt isn't a yes, but it doesn't hide the one before it.
+    hub.comment("Seen working in 1.4", "builder")
+    hub.comment("Seen working in 1.4, but not on my iPad")
+    await hub.later()
+    expect((await it.page("ann", "?version=1.4")).yours).toMatchObject([{ state: "in" }])
+    expect(hub.issue).toMatchObject({ state: "closed", state_reason: "completed" })
+  })
+
+  it("follows the idea to whoever has it when its sender takes it back meanwhile", async () => {
+    const it = building()
+    for (const [name, works, shared] of [["one", true, true], ["two", false, true], ["three", true, false], ["four", false, false]] as const) {
+      await it.yes("ann", name, { line: null })
+      if (shared) {
+        await it.send("bob", `bob-${name}`)
+        await it.read()
+        it.board.join(ideaId(`bob-${name}`), 1, ideaId(name))
+      }
+      await it.read()
+      const hub = onGitHub(it, it.issues.length)
+      hub.issue.assignees.push("builder")
+      await hub.later()
+      if (works) hub.comment("Seen working everywhere")
+      else hub.close("not_planned")
+      it.meanwhile.push(() => it.ok("DELETE", `/ideas/${ideaId(name)}`, "ann"))
+      await hub.later()
+      expect(it.meanwhile).toEqual([])
+      if (shared) expect((await it.page("bob")).yours.find(({ id }) => id === ideaId(`bob-${name}`))!.state).toBe(works ? "in" : "yes")
+      if (shared && !works) expect(it.board.building(ideaId(`bob-${name}`))).toBe(true)
+    }
   })
 
   it("opens nothing for a board that doesn't build, or without the App's key", async () => {

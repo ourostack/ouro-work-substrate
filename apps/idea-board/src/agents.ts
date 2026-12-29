@@ -8,7 +8,7 @@ const MAX_JOB = 4000
 /** This many of somebody's words in a row, in a job anybody can read, is quoting them. So is the whole of a shorter idea, down to four words. */
 const QUOTE = 6
 const SHORT_QUOTE = 4
-const CONTACT = /https?:|www\.|@|\d[\d\s().-]{5,}\d/iu
+export const CONTACT = /https?:|www\.|@|\d[\d\s().-]{5,}\d/iu
 
 function refuse(code: string, error: string): never {
   throw new BoardError(400, code, error)

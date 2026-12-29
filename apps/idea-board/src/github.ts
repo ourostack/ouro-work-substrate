@@ -61,7 +61,15 @@ export interface Issue {
   number: number
   open: boolean
   assigned: boolean
+  /** Why it's closed, or `reopened`. */
+  reason: string | null
   body: string
+}
+
+export interface Comment {
+  at: number
+  by: string
+  line: string
 }
 
 /** The issues our App opened in one app's repository. */
@@ -73,35 +81,65 @@ export interface Issues {
   read(number: number): Promise<Issue | null>
   change(number: number, to: Record<string, unknown>): Promise<void>
   changedSince(since: number): Promise<Issue[]>
+  /** The comments `pick` finds a line in, oldest first. */
+  comments(number: number, pick: (body: string) => string | null): Promise<Comment[]>
+  /** Whether somebody can change the repository. Anybody at all can comment on a public one. */
+  works(login: string): Promise<boolean>
+  /** When it was reopened, each time. */
+  reopened(number: number): Promise<number[]>
+}
+
+type Raw = { number: number; state: string; state_reason?: string | null; assignees: unknown[]; body: string | null }
+
+/** Null for what isn't there, or isn't any more. */
+async function ifThere(ask: () => Promise<Response>): Promise<Response | null> {
+  try {
+    return await ask()
+  } catch (error) {
+    if (error instanceof GitHubError && (error.status === 404 || error.status === 410)) return null
+    throw error
+  }
 }
 
 export async function issuesIn(repo: string, privateKey: string, now: number, fetcher: Fetch): Promise<Issues> {
   const token = await narrowed(privateKey, now, fetcher, { repositories: [repo.split("/")[1]], permissions: { issues: "write" } })
   const at = `/repos/${repo}/issues`
-  const asIssue = (found: { number: number; state: string; assignees: unknown[]; body: string | null }): Issue =>
-    ({ number: found.number, open: found.state === "open", assigned: found.assignees.length > 0, body: found.body ?? "" })
-  const changedSince = async (since: number) => {
-    const all: Issue[] = []
+  const asIssue = (found: Raw): Issue =>
+    ({ number: found.number, open: found.state === "open", assigned: found.assignees.length > 0, reason: found.state_reason ?? null, body: found.body ?? "" })
+  // Each page is cut down before the next is read, since strangers can fill many.
+  const every = async <T, U>(path: string, keep: (one: T) => U[], asked: Record<string, string> = {}): Promise<U[]> => {
+    const all: U[] = []
     for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ state: "all", creator: LOGIN, since: new Date(since).toISOString(), sort: "created", direction: "asc", per_page: `${LISTED}`, page: `${page}` })
-      const found = await (await github(fetcher, "GET", `${at}?${query}`, token)).json() as Parameters<typeof asIssue>[0][]
-      all.push(...found.map(asIssue))
+      const found = await (await github(fetcher, "GET", `${path}?${new URLSearchParams({ ...asked, per_page: `${LISTED}`, page: `${page}` })}`, token)).json() as T[]
+      all.push(...found.flatMap(keep))
       if (found.length < LISTED) return all
     }
   }
+  const changedSince = async (since: number) =>
+    every(at, (found: Raw) => [asIssue(found)], { state: "all", creator: LOGIN, since: new Date(since).toISOString(), sort: "created", direction: "asc" })
+  const allowed = new Map<string, boolean>()
   return {
     changedSince,
     open: async (title, body) => (await (await github(fetcher, "POST", at, token, { title, body })).json() as { number: number }).number,
     find: async (marker, since) => (await changedSince(since)).find(({ body }) => body.includes(marker))?.number ?? null,
     read: async (number) => {
-      try {
-        return asIssue(await (await github(fetcher, "GET", `${at}/${number}`, token)).json() as Parameters<typeof asIssue>[0])
-      } catch (error) {
-        if (error instanceof GitHubError && (error.status === 404 || error.status === 410)) return null
-        throw error
-      }
+      const found = await ifThere(() => github(fetcher, "GET", `${at}/${number}`, token))
+      return found && asIssue(await found.json() as Raw)
     },
     change: async (number, to) => { await github(fetcher, "PATCH", `${at}/${number}`, token, to) },
+    comments: (number, pick) => every(`${at}/${number}/comments`, ({ created_at, user, body }: { created_at: string; user: { login: string } | null; body: string | null }) => {
+      const line = pick(body ?? "")
+      return line === null ? [] : [{ at: Date.parse(created_at), by: user?.login ?? "ghost", line }]
+    }),
+    works: async (login) => {
+      const known = allowed.get(login)
+      if (known !== undefined) return known
+      const found = await ifThere(() => github(fetcher, "GET", `/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`, token))
+      const works = found !== null && ["admin", "write"].includes((await found.json() as { permission: string }).permission)
+      allowed.set(login, works)
+      return works
+    },
+    reopened: (number) => every(`${at}/${number}/events`, ({ event, created_at }: { event: string; created_at: string }) => event === "reopened" ? [Date.parse(created_at)] : []),
   }
 }
 

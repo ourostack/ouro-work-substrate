@@ -232,6 +232,8 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS looked (idea TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // The issue each yes became. With no idea, nobody wants it any more and it's to be closed.
     sql.exec("CREATE TABLE IF NOT EXISTS issues (key TEXT PRIMARY KEY, idea TEXT UNIQUE, begun INTEGER NOT NULL, number INTEGER, people INTEGER, counted_at INTEGER) WITHOUT ROWID")
+    // How many times an issue had been reopened when its idea last went back among the ideas.
+    sql.exec("CREATE TABLE IF NOT EXISTS tries (key TEXT PRIMARY KEY, reopened INTEGER NOT NULL) WITHOUT ROWID")
     // The app this board is, and when it last asked GitHub anything.
     sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
@@ -645,11 +647,26 @@ export class Board {
 
   dropIssue(key: string): void {
     this.sql.exec("DELETE FROM issues WHERE key = ?", key)
+    this.sql.exec("DELETE FROM tries WHERE key = ?", key)
   }
 
-  /** Somebody has taken an issue, so its idea is being built. */
-  taken(number: number): void {
-    for (const { idea } of [...this.sql.exec("SELECT idea FROM issues WHERE number = ? AND idea IS NOT NULL", number)] as { idea: string }[]) this.building(idea)
+  /** The idea an issue is for, and how many times it had been reopened when that last sent it back. */
+  builtIn(number: number): { key: string; id: string; reopened: number } | null {
+    const [found] = [...this.sql.exec(
+      "SELECT issues.key AS key, idea AS id, COALESCE(reopened, 0) AS reopened FROM issues LEFT JOIN tries ON tries.key = issues.key WHERE number = ? AND idea IS NOT NULL", number,
+    )] as { key: string; id: string; reopened: number }[]
+    return found ?? null
+  }
+
+  /** It didn't work in the app, twice, or won't be built, so it's among the ideas again. Nobody was told it's in. */
+  goBack(id: string, key: string, reopened: number): boolean {
+    this.sql.exec("INSERT OR REPLACE INTO tries (key, reopened) VALUES (?, ?)", key, reopened)
+    return this.advance(id, "building", "idea")
+  }
+
+  /** Nobody has it any more, so it's waiting to be built again. */
+  putDown(id: string): void {
+    this.advance(id, "building", "idea")
   }
 
   /** Issues nobody has taken whose number of people is out of date. */
@@ -662,7 +679,7 @@ export class Board {
     this.sql.exec("UPDATE issues SET people = ?, counted_at = ? WHERE key = ?", people, this.now(), key)
   }
 
-  /** When GitHub was last asked who has taken what. */
+  /** When GitHub was last asked what has become of them. */
   lookedAt(): number {
     return (this.fact("looked_at") as number | null) ?? this.now() - DAY_MS
   }
@@ -685,7 +702,7 @@ export class Board {
     const due = [
       ...this.unopened().map(({ begun }) => begun === null ? 0 : begun + APPEARS_MS),
       ...([...this.sql.exec("SELECT number, begun FROM issues WHERE idea IS NULL")] as { number: number | null; begun: number }[]).map(({ number, begun }) => number === null ? begun + APPEARS_MS : 0),
-      ...([...this.sql.exec("SELECT 1 FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state = 'idea' AND number IS NOT NULL LIMIT 1")].map(() => this.lookAt())),
+      ...([...this.sql.exec("SELECT 1 FROM issues JOIN ideas ON ideas.id = issues.idea WHERE state IN ('idea', 'building') AND number IS NOT NULL LIMIT 1")].map(() => this.lookAt())),
     ]
     return due.length === 0 ? null : Math.max(Math.min(...due), (this.fact("issues_held") as number | null) ?? 0)
   }
