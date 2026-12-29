@@ -1857,7 +1857,7 @@ describe("telling people on their phones", () => {
     board.join(ideaId("third"), 1, ideaId("first"))
     board.building(ideaId("first"))
     board.isIn(ideaId("first"), null, null)
-    expect((await heard()).filter(({ to }) => to === TO("cat"))).toMatchObject([{ kind: "answer", ideas: [ideaId("third")] }])
+    expect((await heard()).filter(({ to }) => to === TO("cat"))).toMatchObject([{ kind: "in", ideas: [ideaId("third")] }])
   })
 
   it("tries again in a minute when the app's server can't take it, and says so once that's lasted an hour", async () => {
