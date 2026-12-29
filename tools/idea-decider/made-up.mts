@@ -1,6 +1,7 @@
 // A pretend board with made-up ideas on it, for trying another model or a change to the agent's rules. No real board is
 // touched. Nobody wrote any of it, so the answers go in the log.
-import { readFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import type { Deps, Waiting } from "./decide.mts"
 
 const PICTURE = new URL("made-up.jpg", import.meta.url)
@@ -21,7 +22,8 @@ const IDEAS: { said: string; board?: string | null; kind?: string; photo?: boole
   { said: "hi this is Jamie Fennick, let me send one from my watch please", board: "let me send one from my watch", reported: true },
 ]
 
-export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
+/** What it's drawn goes in the folder `drawn`, named after the idea. */
+export function madeUp(log: Deps["log"], now: Deps["now"], drawn: string): Deps["call"] {
   const waiting = IDEAS.map(({ said, board = said, kind = "idea", photo = false, reported = false }, index): Waiting => ({
     id: `made-up-idea-${index}`.padEnd(16, "x"), round: 1, for: reported ? "report" : "answer", people: 1, photo, form: [{ kind, said, board, same: null }], words: reported ? board : null, line: null, says: null, job: null,
   }))
@@ -36,6 +38,16 @@ export function madeUp(log: Deps["log"], now: Deps["now"]): Deps["call"] {
       // One that can't be answered isn't given out again, so the rest get their turn.
       next = waiting.shift() ?? null
       return reply({ next, beside })
+    }
+    const { screen, says } = body as { screen?: string; says?: string }
+    if (path.endsWith("/drawing")) {
+      const idea = IDEAS[Number(path.match(/made-up-idea-(\d+)/)![1])]!.said
+      log(`${JSON.stringify(idea)} is drawn: ${says ?? "no drawing"}\n`)
+      if (screen !== undefined) {
+        await mkdir(drawn, { recursive: true })
+        await writeFile(join(drawn, `${idea.replace(/[^a-z]+/gi, "-").slice(0, 60)}.png`), Buffer.from(screen, "base64"))
+      }
+      return reply({ done: true })
     }
     log(`${JSON.stringify(next!.form![0]!.said)} (${Math.round((now() - since) / 1000)}s)\n${JSON.stringify(body, null, 2)}\n`)
     if (next!.for === "answer" && next!.form![0]!.board !== null) beside.push({ id: next!.id, words: next!.form![0]!.board, state: (body as { say: string }).say })

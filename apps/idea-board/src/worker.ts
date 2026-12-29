@@ -1,7 +1,7 @@
 // Cloudflare Worker entrypoint for the idea board. The Worker checks the route, the app, the phone's id and the body's
 // size, then hands the request to the app's Durable Object, which owns its ideas. Contract: docs/idea-board.md.
 import { createHash, timingSafeEqual } from "node:crypto"
-import { answer, MAX_LINE } from "./agents"
+import { answer, MAX_LINE, shown } from "./agents"
 import { Board, BoardError, personFor, type SqlLike, type State } from "./board"
 import { BOARDS, READ_BY, type BoardConfig } from "./boards"
 import { checkWorkflow, issuesIn, startDeciding, type Fetch, type Issues } from "./github"
@@ -307,11 +307,12 @@ export class BoardHandler {
       return Response.json({ done: this.state.storage.transactionSync(() => answer(board, id, body)) })
     }
     if (what === "POST ideas/drawing") {
-      const { round, screen, alone, says } = await readJson(request)
-      if (typeof round !== "number" || !isPicture(screen) || !isPicture(alone) || typeof says !== "string" || says.trim() === "" || says.length > MAX_LINE) {
-        throw new BoardError(400, "bad_drawing", `a drawing is {round, screen, alone, says}: two base64 PNGs of up to ${MAX_PHOTO} characters, and up to ${MAX_LINE} characters saying what's in it`)
+      const { round, screen, alone, says, none } = await readJson(request)
+      if (typeof round !== "number" || (none !== true && (!isPicture(screen) || !isPicture(alone)))) {
+        throw new BoardError(400, "bad_drawing", `a drawing is {round, screen, alone, says}: two base64 PNGs of up to ${MAX_PHOTO} characters, and up to ${MAX_LINE} characters saying what's in it. When there won't be one it's {round, none: true}`)
       }
-      return Response.json({ done: this.state.storage.transactionSync(() => board.draw(id, round, { screen, alone, says })) })
+      const drawing = none === true ? null : { screen: screen as string, alone: alone as string, says: shown(says, "says", MAX_LINE) }
+      return Response.json({ done: this.state.storage.transactionSync(() => board.draw(id, round, drawing)) })
     }
     throw new BoardError(404, "not_found", "nothing there")
   }

@@ -998,10 +998,14 @@ describe("what our agents do", () => {
     const draw = (body: unknown) => us("POST", `/rehearsal/ideas/${BRICK}/drawing`, body)
     expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: false })
     await say(BRICK, yes)
-    for (const wrong of [{ round: "1" }, { screen: "no!" }, { alone: 3 }, { says: 3 }, { says: " " }, { says: "x".repeat(200) }]) expect((await draw({ round: 1, ...drawingOf("brick"), ...wrong })).status).toBe(400)
+    for (const wrong of [{ round: "1" }, { screen: "no!" }, { alone: 3 }, { says: 3 }, { says: " " }, { says: "x".repeat(200) }, { says: "See www.example.com" }]) expect((await draw({ round: 1, ...drawingOf("brick"), ...wrong })).status).toBe(400)
     expect((await draw({ filler: "x".repeat(MAX_DRAWING_BYTES) })).status).toBe(413)
     expect(await (await draw({ round: 1, ...drawingOf("brick") })).json()).toEqual({ done: true })
     expect((await page("ann")).yours[0]!.drawing).toMatchObject({ says: "A brick on the wheel" })
+    // There's no drawing coming is no reason to take one down.
+    expect(await (await draw({ round: 1, none: true })).json()).toEqual({ done: true })
+    expect((await page("ann")).yours[0]!.drawing).not.toBeNull()
+    expect((await draw({ none: true })).status).toBe(400)
   })
 })
 
@@ -1089,6 +1093,24 @@ describe("a yes becomes an issue", () => {
     expect(snake!.body).not.toMatch(/hiss/)
     expect(plain!.body).toContain("**Waiting for it:** 1 person\n")
     expect(output.join("")).not.toMatch(/Elm|hiss/)
+  })
+
+  it("waits up to an hour for a drawing, and shows it to whoever builds it", async () => {
+    const it = building()
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"]] as const) await it.yes(who, name, { drawing: true })
+    await it.read()
+    expect(it.issues).toHaveLength(0)
+    expect(it.alarms.at(-1)).toBe(it.now() + HOUR)
+    it.board.draw(BRICK, 1, drawingOf("brick"))
+    it.board.draw(ideaId("snake"), 1, null)
+    await it.read()
+    expect(it.issues).toHaveLength(2)
+    const address = (await it.page("ann")).yours[0]!.drawing!.screen.replace("https://ideas.example.test", "https://ideas.ouro.bot")
+    expect(it.issues.map(({ body }) => body.includes(`](${address})`))).toEqual([true, false])
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues).toHaveLength(3)
+    expect(it.stuck).toHaveLength(0)
   })
 
   it("waits for the sender's yes, or a day", async () => {
@@ -1804,6 +1826,23 @@ describe("telling people on their phones", () => {
     pass(24 * HOUR)
     expect(await heard()).toEqual([has("ann", "in", true)])
     expect(await heard()).toEqual([])
+  })
+
+  it("holds a yes for its drawing, up to an hour, and nothing else", async () => {
+    const { board, send, answer, tell, heard, pass, alarms, now } = told()
+    const drawn = { ...YES, ask: true, drawing: true } as Answer
+    for (const [who, name] of [["ann", "brick"], ["bob", "snake"], ["cat", "duck"], ["dan", "goose"]] as const) {
+      await send(who, name)
+      await tell(who)
+      answer(name, name === "goose" ? { say: "no", reason: "It's there already." } : drawn)
+    }
+    expect(await heard()).toEqual([has("dan")])
+    expect(alarms.at(-1)).toBe(now() + HOUR)
+    board.draw(BRICK, 1, drawingOf("brick"))
+    board.draw(ideaId("snake"), 1, null)
+    expect(await heard()).toEqual([has("ann"), has("bob")])
+    pass(HOUR)
+    expect(await heard()).toEqual([has("cat")])
   })
 
   it("says a no to both, puts one person's answers together, and leaves out what the owner is deciding", async () => {

@@ -21,7 +21,7 @@ function text(value: unknown, name: string, max: number): string {
 }
 
 /** Text strangers will read, so nothing in it can send them anywhere. */
-function shown(value: unknown, name: string, max: number): string {
+export function shown(value: unknown, name: string, max: number): string {
   const said = squash(text(value, name, max))
   if (CONTACT.test(said)) refuse(`bad_${name}`, `${name} can't hold a link, an address or a phone number`)
   return said
@@ -65,7 +65,7 @@ function parseAnswer(body: Record<string, unknown>, theirs: string): Answer {
     case "yes":
       return {
         say: "yes", words: body.words === null ? null : text(body.words, "words", 2000), line: body.line === null ? null : shown(body.line, "line", MAX_LINE),
-        ask: flag(body.ask, "ask"), bug: flag(body.bug, "bug"), job: parseJob(body.job, theirs),
+        ask: flag(body.ask, "ask"), bug: flag(body.bug, "bug"), job: parseJob(body.job, theirs), drawing: flag(body.drawing ?? false, "drawing"),
       }
     case "no":
       return { say: "no", reason: shown(body.reason, "reason", MAX_REASON) }
