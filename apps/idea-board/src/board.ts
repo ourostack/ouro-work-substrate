@@ -258,7 +258,7 @@ export class Board {
     // How many times an issue had been reopened when its idea last went back among the ideas.
     sql.exec("CREATE TABLE IF NOT EXISTS tries (key TEXT PRIMARY KEY, reopened INTEGER NOT NULL) WITHOUT ROWID")
     // Yeses that came back without being built, by their issue's key, until somebody starts them again.
-    sql.exec("CREATE TABLE IF NOT EXISTS back (key TEXT PRIMARY KEY) WITHOUT ROWID")
+    sql.exec("CREATE TABLE IF NOT EXISTS back (key TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
     // The issue that tells our agents each kind of thing that's stuck.
     sql.exec("CREATE TABLE IF NOT EXISTS flags (kind TEXT PRIMARY KEY, key TEXT NOT NULL, begun INTEGER NOT NULL, number INTEGER, looked_at INTEGER NOT NULL) WITHOUT ROWID")
     // The app this board is, and when it last asked GitHub anything.
@@ -616,7 +616,9 @@ export class Board {
   }
 
   building(id: string): boolean {
-    return this.advance(id, "idea", "building")
+    if (!this.advance(id, "idea", "building")) return false
+    this.setFact("building_at", this.now())
+    return true
   }
 
   // Building. An idea is only ever in one issue, and the issue's key is kept before GitHub is asked for it.
@@ -631,12 +633,12 @@ export class Board {
     return at === null ? null : at + DAY_MS
   }
 
-  /** Yeses whose sender took them back and that nobody else wants any more. */
+  /** What its sender took back and nobody else wants any more. */
   private left(): Row[] {
-    return this.rows("person IS NULL AND state IN ('idea', 'building')").filter(({ id }) => this.people(id) === 0)
+    return this.rows("person IS NULL AND state IN ('idea', 'building', 'no')").filter(({ id }) => this.people(id) === 0)
   }
 
-  /** Those leave the board, and their issues are closed. */
+  /** Those are deleted, and their issues are closed. */
   letGo(): void {
     for (const row of this.left()) this.remove(row)
   }
@@ -701,7 +703,7 @@ export class Board {
   /** It didn't work in the app, twice, or won't be built, so it's among the ideas again. Nobody was told it's in. */
   goBack(id: string, key: string, reopened: number): boolean {
     this.sql.exec("INSERT OR REPLACE INTO tries (key, reopened) VALUES (?, ?)", key, reopened)
-    this.sql.exec("INSERT OR IGNORE INTO back (key) VALUES (?)", key)
+    this.sql.exec("INSERT OR IGNORE INTO back (key, at) VALUES (?, ?)", key, this.now())
     return this.advance(id, "building", "idea")
   }
 
@@ -768,9 +770,9 @@ export class Board {
   // What has stopped
 
   /** Yeses whose issue was closed without building them, or that didn't work in the app twice, until it's opened again. */
-  cameBack(): (Row & { number: number })[] {
-    return [...this.sql.exec(`SELECT ideas.*, issues.number AS number FROM ideas JOIN issues ON issues.idea = ideas.id JOIN back ON back.key = issues.key
-      WHERE state = 'idea' ORDER BY moved_at, ideas.id`)] as unknown as (Row & { number: number })[]
+  cameBack(): (Row & { number: number; back_at: number })[] {
+    return [...this.sql.exec(`SELECT ideas.*, issues.number AS number, back.at AS back_at FROM ideas JOIN issues ON issues.idea = ideas.id JOIN back ON back.key = issues.key
+      WHERE state = 'idea' ORDER BY back.at, ideas.id`)] as unknown as (Row & { number: number; back_at: number })[]
   }
 
   /** What's stuck, and what will be if nothing happens. A board that doesn't build has made-up ideas on it, so nobody is asked about those. */
@@ -791,7 +793,7 @@ export class Board {
           ...first(yeses.filter(({ id }) => opening.has(id)).map((row) => row.moved_at), HOUR_MS),
           ...(building.length === 0 ? first(yeses.map((row) => Math.max(row.moved_at, builtLast)), DAY_MS) : first(building, WEEK_MS)),
         ] },
-        { kind: "back", at: first(back.map((row) => row.moved_at), 0), lines: back.map(({ number }) => `#${number}`) },
+        { kind: "back", at: first(back.map((row) => row.back_at), 0), lines: back.map(({ number }) => `#${number}`) },
         { kind: "owner", at: first(deciding.map(({ since }) => since), 0),
           lines: deciding.map(({ job, people, since }) => `"${job!.title}" (${people === 1 ? "1 person wants" : `${people} people want`} it, waiting since ${new Date(since).toISOString().slice(0, 10)})`) },
       )
@@ -1099,8 +1101,9 @@ export class Board {
     for (const table of ["photos", "to_read", "forms", "handed", "called"]) this.sql.exec(`DELETE FROM ${table} WHERE idea = ?`, id)
     this.sql.exec("DELETE FROM shown WHERE idea = ? AND person = ?", id, row.person)
     if (row.joined_to === null) {
-      const onBoard = this.visible(row, null)
-      if (onBoard && (row.line !== null || row.drawing !== null) && this.count(id, row.person!) !== null) {
+      // A yes that was turned down stays for those who wanted it, who may not have heard yet.
+      const wanted = [...this.sql.exec("SELECT 1 FROM wants WHERE idea = ? LIMIT 1", id)].length > 0
+      if ((this.visible(row, null) || (row.state === "no" && wanted)) && (row.line !== null || row.drawing !== null) && this.count(id, row.person!) !== null) {
         this.sql.exec("UPDATE ideas SET person = NULL, words = NULL, board_words = NULL WHERE id = ?", id)
         return
       }

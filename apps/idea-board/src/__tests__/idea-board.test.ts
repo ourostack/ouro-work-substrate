@@ -1551,6 +1551,20 @@ describe("a yes becomes an issue", () => {
     expect(titles()).toEqual(late)
   })
 
+  it("counts something nobody took first as built", async () => {
+    const it = building()
+    await it.yes("ann", "brick")
+    await it.yes("bob", "snake")
+    await it.read()
+    it.pass(23 * HOUR)
+    const hub = onGitHub(it)
+    hub.comment("Seen working everywhere")
+    await hub.later()
+    it.pass(23 * HOUR)
+    await it.read()
+    expect(it.stuck).toEqual([])
+  })
+
   it("tells our agents when a yes never got its issue", async () => {
     const it = building()
     await it.yes("ann", "brick")
@@ -1586,7 +1600,13 @@ describe("a yes becomes an issue", () => {
     await hub.later()
     expect(it.stuck).toMatchObject([{ state: "closed" }])
     hub.close("not_planned")
+    it.fails.push({ method: "POST", as: 500 })
     await hub.later()
+    expect(it.stuck).toHaveLength(1)
+    // It's only just stuck, however long it had been a yes.
+    expect(it.board.untold(true)).toBe(false)
+    it.pass(MINUTE)
+    await it.read()
     expect(it.stuck.map(({ state }) => state)).toEqual(["closed", "open"])
     expect(await it.say(BRICK, { for: "back", say: "yes" })).toBe("bad_say")
     await it.send("cat", "snake", "a snake that says hiss when you turn the wheel")
@@ -1595,7 +1615,13 @@ describe("a yes becomes an issue", () => {
     expect(await it.say(BRICK, { for: "back", say: "no", reason: "It can't be done on a phone." })).toBe(true)
     await it.read()
     expect((await it.page("ann")).yours).toMatchObject([{ state: "no", answer: "It can't be done on a phone." }])
+    // Whoever wanted it still hears after its sender has deleted theirs, and then nothing of it is kept.
+    await it.ok("DELETE", `/ideas/${BRICK}`, "ann")
+    await it.read()
     expect((await it.page("bob")).others).toMatchObject([{ place: "no", answer: "It can't be done on a phone." }])
+    await it.ok("DELETE", "/ideas", "bob")
+    await it.read()
+    expect([...it.sql.exec("SELECT id FROM ideas WHERE id = ?", BRICK)]).toEqual([])
     expect(it.stuck.map(({ state }) => state)).toEqual(["closed", "closed"])
   })
 

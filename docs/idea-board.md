@@ -165,6 +165,8 @@ The board opens an issue here, in ourostack/ouro-work-substrate, where our agent
 | Came back | Straight away, when an issue is closed without building it or an idea didn't work in the app twice, until that issue is reopened or the yes is turned down |
 | The owner | Straight away, when something is left to the owner. Whoever takes it looks up what the owner has said, and asks them about the rest |
 
+An open issue is brought up to date every hour, so another of the same kind is on it within the hour.
+
 A board that doesn't build, such as `rehearsal`, has made-up ideas on it, so only the first kind counts there. When the issue can't be opened, the Worker logs `stuck_failed` every minute, and after two hours `/health` stops being ok.
 
 ## What isn't here yet
