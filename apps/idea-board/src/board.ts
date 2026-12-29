@@ -39,6 +39,13 @@ const MAX_DOUBLED = 6
 const APPEARS_MS = MINUTE_MS
 /** How often the number on an issue nobody has taken is brought up to date. */
 const RECOUNT_MS = 60 * MINUTE_MS
+/** How long before something counts as stuck. */
+const HOUR_MS = 60 * MINUTE_MS
+const WEEK_MS = 7 * DAY_MS
+/** How often the issue about something stuck is looked at while it still is. */
+export const FLAG_MS = HOUR_MS
+/** With ideas waiting and no answer sent for this long, the box shuts until the next one. */
+const SHUT_MS = 3 * DAY_MS
 /** How many of the board's ideas an agent is shown beside the one it answers. */
 const BESIDE = 300
 /** The most characters of earlier ideas the model gets, newest first, so a big board still fits. */
@@ -146,6 +153,22 @@ export interface ToBuild {
   begun: number | null
 }
 
+/** A kind of thing that has stopped, or will have at `at`. */
+export interface Stuck {
+  kind: "answers" | "builds" | "back" | "owner"
+  at: number
+  /** What our agents are told about each. Public, so never anything somebody typed. */
+  lines: string[]
+}
+
+/** The issue that says so. */
+export interface Flag {
+  key: string
+  begun: number
+  number: number | null
+  looked_at: number
+}
+
 export type ReportAnswer = { say: "stays" } | { say: "kept"; reason: string; stop?: boolean }
 
 /** Something our agents, or the owner, have to say something about. */
@@ -234,6 +257,8 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS issues (key TEXT PRIMARY KEY, idea TEXT UNIQUE, begun INTEGER NOT NULL, number INTEGER, people INTEGER, counted_at INTEGER) WITHOUT ROWID")
     // How many times an issue had been reopened when its idea last went back among the ideas.
     sql.exec("CREATE TABLE IF NOT EXISTS tries (key TEXT PRIMARY KEY, reopened INTEGER NOT NULL) WITHOUT ROWID")
+    // The issue that tells our agents each kind of thing that's stuck.
+    sql.exec("CREATE TABLE IF NOT EXISTS flags (kind TEXT PRIMARY KEY, key TEXT NOT NULL, begun INTEGER NOT NULL, number INTEGER, looked_at INTEGER NOT NULL) WITHOUT ROWID")
     // The app this board is, and when it last asked GitHub anything.
     sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
@@ -441,6 +466,7 @@ export class Board {
   answer(id: string, round: number, answer: Answer, from: "sent" | "deciding" = "sent"): boolean {
     const row = this.waiting(id, round, from)
     if (!row) return false
+    this.setFact("answered_at", this.now())
     if (answer.say === "yes") {
       if (answer.words !== null && !isCutOf(answer.words, row.words!)) {
         throw new BoardError(400, "not_their_words", "the board's words must be the person's own, cut down and never reworded")
@@ -458,6 +484,16 @@ export class Board {
       }
     }
     if ("job" in answer) this.sql.exec("INSERT OR REPLACE INTO jobs (idea, title, body) VALUES (?, ?, ?)", id, answer.job.title, answer.job.body)
+    return true
+  }
+
+  /** A yes that turned out to be a no, once it came back from being built. Everybody who wanted it is told why. */
+  turnDown(id: string, round: number, reason: string): boolean {
+    const row = this.cameBack().find((one) => one.id === id && one.round === round)
+    if (!row) return false
+    this.stopBuilding(row)
+    this.sql.exec("UPDATE ideas SET reason = ? WHERE id = ?", reason, id)
+    this.move(id, "no")
     return true
   }
 
@@ -557,6 +593,7 @@ export class Board {
     if (!target || target.id === id || target.joined_to !== null || target.state === "kept") {
       throw new BoardError(409, "not_there", "the idea it's the same as isn't there any more, so answer this one again")
     }
+    this.setFact("answered_at", this.now())
     this.sql.exec("DELETE FROM jobs WHERE idea = ?", id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE joined_to = ?", other, id)
     this.sql.exec("UPDATE ideas SET joined_to = ? WHERE id = ?", other, id)
@@ -712,6 +749,88 @@ export class Board {
     if (!this.advance(id, "building", "in")) return false
     this.sql.exec("UPDATE ideas SET in_version = ?, in_spot = ?, in_name = ? WHERE id = ?", version, at?.spot ?? null, at?.name ?? null, id)
     return true
+  }
+
+  // What has stopped
+
+  /** Yeses whose issue was closed without building them, or that didn't work in the app twice, until somebody has them again. */
+  cameBack(): (Row & { number: number })[] {
+    return [...this.sql.exec(`SELECT ideas.*, issues.number AS number FROM ideas JOIN issues ON issues.idea = ideas.id JOIN tries ON tries.key = issues.key
+      WHERE state = 'idea' ORDER BY moved_at, ideas.id`)] as unknown as (Row & { number: number })[]
+  }
+
+  /** What's stuck, and what will be if nothing happens. A board that doesn't build has made-up ideas on it, so nobody is asked about those. */
+  stuck(builds: boolean): Stuck[] {
+    const first = (at: number[], after: number) => at.length === 0 ? [] : [Math.min(...at) + after]
+    const all: { kind: Stuck["kind"]; at: number[]; lines?: string[] }[] = [
+      { kind: "answers", at: first([...this.unanswered(), ...this.waitingList().filter((one) => one.for === "report").map(({ since }) => since)], HOUR_MS) },
+    ]
+    if (builds) {
+      const back = this.cameBack()
+      const yeses = this.rows("state = 'idea' AND joined_to IS NULL").filter(({ id }) => !back.some((one) => one.id === id))
+      const building = this.rows("state = 'building' AND joined_to IS NULL").map((row) => row.moved_at)
+      const opening = new Set(this.unopened().map(({ id }) => id))
+      const deciding = this.waitingList().filter((one) => one.for === "owner")
+      all.push(
+        { kind: "builds", at: [
+          ...first(yeses.filter(({ id }) => opening.has(id)).map((row) => row.moved_at), HOUR_MS),
+          ...(building.length === 0 ? first(yeses.map((row) => row.moved_at), DAY_MS) : first(building, WEEK_MS)),
+        ] },
+        { kind: "back", at: first(back.map((row) => row.moved_at), 0), lines: back.map(({ number }) => `#${number}`) },
+        { kind: "owner", at: first(deciding.map(({ since }) => since), 0),
+          lines: deciding.map(({ job, people, since }) => `${job!.title} (${people === 1 ? "1 person wants" : `${people} people want`} it, waiting since ${new Date(since).toISOString().slice(0, 10)})`) },
+      )
+    }
+    return all.flatMap(({ kind, at, lines = [] }) => at.length === 0 ? [] : [{ kind, at: Math.min(...at), lines }])
+  }
+
+  private unanswered(): number[] {
+    return this.rows("state = 'sent' AND joined_to IS NULL").map((row) => row.sent_at)
+  }
+
+  /** Whether Send works. */
+  get open(): boolean {
+    const answered = (this.fact("answered_at") as number | null) ?? 0
+    return !this.unanswered().some((sent) => Math.max(sent, answered) + SHUT_MS <= this.now())
+  }
+
+  flag(kind: Stuck["kind"]): Flag | null {
+    const [found] = [...this.sql.exec("SELECT key, begun, number, looked_at FROM flags WHERE kind = ?", kind)] as unknown as Flag[]
+    return found ?? null
+  }
+
+  /** An issue is about to be asked for. */
+  flagging(kind: Stuck["kind"], key: string): void {
+    this.sql.exec("INSERT OR REPLACE INTO flags (kind, key, begun, looked_at) VALUES (?, ?, ?, 0)", kind, key, this.now())
+  }
+
+  flagged(kind: Stuck["kind"], number: number): void {
+    this.sql.exec("UPDATE flags SET number = ?, looked_at = ? WHERE kind = ?", number, this.now(), kind)
+  }
+
+  unflag(kind: Stuck["kind"]): void {
+    this.sql.exec("DELETE FROM flags WHERE kind = ?", kind)
+  }
+
+  holdStuck(until: number): void {
+    this.setFact("stuck_held", until)
+  }
+
+  /** Whether something has been stuck for a while and our agents still couldn't be told. */
+  untold(builds: boolean): boolean {
+    const late = this.now() - 2 * FLAG_MS
+    return this.stuck(builds).some(({ kind, at }) => Math.max(at, this.flag(kind)?.looked_at ?? 0) <= late)
+  }
+
+  /** When there's next something to tell our agents, or to stop telling them. Null when there's nothing. */
+  stuckAt(builds: boolean): number | null {
+    const stuck = this.stuck(builds)
+    const flags = [...this.sql.exec("SELECT kind, looked_at FROM flags")] as { kind: Stuck["kind"]; looked_at: number }[]
+    const due = [
+      ...stuck.map(({ kind, at }) => flags.some((flag) => flag.kind === kind) ? Infinity : at),
+      ...flags.map(({ kind, looked_at }) => stuck.some((one) => one.kind === kind && one.at <= this.now()) ? looked_at + FLAG_MS : 0),
+    ]
+    return due.length === 0 ? null : Math.max(Math.min(...due), (this.fact("stuck_held") as number | null) ?? 0)
   }
 
   // Inside
