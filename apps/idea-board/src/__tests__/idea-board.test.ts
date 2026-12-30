@@ -38,7 +38,9 @@ function service({ appKey, github, boards }: { appKey?: string; github?: Fetch; 
     },
   }
   const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github, boards)
-  const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: () => handler }, AI: ai, IDEAS_AGENT_TOKEN: "agents-only" }
+  // The other apps' boards, with nothing on them.
+  const quiet = { fetch: async () => Response.json({ untold: false }) }
+  const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: (name: unknown) => name === "rehearsal" ? handler : quiet }, AI: ai, IDEAS_AGENT_TOKEN: "agents-only" }
   const worker = createIdeaBoardWorker(() => time, github)
   const call = (method: string, path: string, who: string | null = null, body?: unknown) =>
     worker.fetch(new Request(`https://ideas.example.test/v1/boards/rehearsal${path}`, {
@@ -769,7 +771,7 @@ describe("what our agents do", () => {
     expect((await worker.fetch(new Request("https://ideas.example.test/v1/agents/boards"), env)).status).toBe(401)
     expect((await us("GET", "/rehearsal/waiting", undefined, "x")).status).toBe(401)
     expect((await us("GET", "")).status).toBe(200)
-    expect(await (await us("GET", "")).json()).toMatchObject({ boards: [{ app: "rehearsal", owner: "Ari" }] })
+    expect(await (await us("GET", "")).json()).toMatchObject({ boards: [{ app: "poopalz", owner: "Ari", builds: true }, { app: "rehearsal", owner: "Ari", builds: false }] })
     for (const path of ["/nowhere/waiting", "/rehearsal/other", "/toString/waiting"]) expect((await us("GET", path)).status, path).toBe(path === "/rehearsal/other" ? 400 : 404)
     expect((await us("GET", `/rehearsal/ideas/${BRICK}`)).status).toBe(404)
     delete env.IDEAS_AGENT_TOKEN
@@ -1709,7 +1711,7 @@ describe("a yes becomes an issue", () => {
     vi.spyOn(it.board, "untold").mockImplementationOnce(() => { throw new Error("broken") })
     expect(await health(it)).toMatchObject([503, { stuck: ["rehearsal"] }])
     const gone = { ...it, env: { ...it.env, IDEA_BOARDS: { idFromName: (name: string) => name, get: () => ({ fetch: async () => { throw new Error("gone") } }) } } }
-    expect(await health(gone)).toMatchObject([503, { stuck: ["rehearsal"] }])
+    expect(await health(gone)).toMatchObject([503, { stuck: ["poopalz", "rehearsal"] }])
   })
 
   it("asks GitHub about each person once, and only about a few", async () => {

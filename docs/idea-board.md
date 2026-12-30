@@ -87,7 +87,7 @@ The app's own server sends the notification, because it already knows its people
    - then at every launch, with `?version=` and after `POST /seen` for anything already on the screen, because that's how the board learns the phone has the version an idea is in
    - with `null` when they turn these off
 
-   After `DELETE /ideas`, don't call it again until they next send or want something. A 409 `no_news` means the app's server doesn't take news yet, as with `rehearsal`: carry on without.
+   After `DELETE /ideas`, don't call it again until they next send or want something. A 409 `no_news` means the app's server doesn't take news yet: carry on without.
 3. When there's news they haven't seen in the app, the board sends `POST` to the app's `news` address with `{"to", "kind", "update"}`, usually within seconds. The server writes the words and sends the notification, and a tap opens the board, which marks what's new.
 
 | `kind` | Who gets it | When |
