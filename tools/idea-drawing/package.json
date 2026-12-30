@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Draws an idea in pencil on an app's real page. Used by tools/idea-decider.",
   "dependencies": {
-    "@fontsource/patrick-hand": "5.2.8",
+    "@fontsource/patrick-hand": "6.0.1",
     "@resvg/resvg-js": "2.6.2",
     "opentype.js": "2.0.2"
   }
