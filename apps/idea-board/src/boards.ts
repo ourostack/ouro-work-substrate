@@ -11,6 +11,7 @@ export interface BoardConfig {
 }
 
 export const BOARDS: Record<string, BoardConfig> = {
+  poopalz: { owner: "Ari", repo: "ourostack/poopalz", builds: true },
   // Made-up ideas only: what screens are built against. Nothing here is built, because the issues would be real.
   rehearsal: { owner: "Ari", repo: "ourostack/poopalz", builds: false },
 }
