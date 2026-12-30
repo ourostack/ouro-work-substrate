@@ -117,27 +117,30 @@ const model = (...says: unknown[]) => {
 }
 
 test("a drawing is looked at before it's shown, and drawn again with what was wrong", async () => {
-  const one = model(form(dot), { answer: "again", wrong: ["The dot is too small."] }, form({ ...dot, box: [5, 5, 50, 50] }), { answer: "good" })
+  const one = model(form(dot), "A grey dot.", { answer: "again", wrong: ["The dot is too small."] }, form({ ...dot, box: [5, 5, 50, 50] }), "A grey ring.", { answer: "good" })
   const drawn = await drawIdea(one, "A bigger button.", pages)
   assert.equal(drawn?.says, "A big button")
-  assert.deepEqual(one.asked.map(({ picture }) => picture !== null), [false, true, true, true])
-  assert.match(one.asked[2]!.text, /The dot is too small\./)
-  assert.deepEqual(one.asked[3]!.picture, drawn?.screen)
+  assert.deepEqual(one.asked.map(({ picture }) => picture !== null), [false, true, true, true, true, true])
+  // The first look isn't told what the drawing is of, and what it saw goes to the second.
+  assert.doesNotMatch(one.asked[1]!.text, /big/i)
+  assert.match(one.asked[2]!.text, /A grey dot\./)
+  assert.match(one.asked[3]!.text, /The dot is too small\./)
+  assert.deepEqual(one.asked[5]!.picture, drawn?.screen)
   assert.deepEqual(one.logged, ["Drawing 1 wasn't clear enough"])
 })
 
 test("no drawing when there's nothing to see, it isn't fit to show, or it never comes out clear", async () => {
   assert.equal(await drawIdea(model({ answer: "none" }), "A nudge at 9pm.", pages), null)
-  const nasty = model(form(dot), { answer: "never" })
+  const nasty = model(form(dot), "A grey dot.", { answer: "never" })
   assert.equal(await drawIdea(nasty, "x", pages), null)
-  assert.equal(nasty.asked.length, 2)
-  const muddle = model(...Array(5).fill([form(dot), { answer: "maybe" }]).flat())
+  assert.equal(nasty.asked.length, 3)
+  const muddle = model(...Array(5).fill([form(dot), "A grey dot.", { answer: "maybe" }]).flat())
   assert.equal(await drawIdea(muddle, "x", pages), null)
-  assert.equal(muddle.asked.length, 10)
+  assert.equal(muddle.asked.length, 15)
 })
 
 test("a form that can't be drawn is asked for again, and the log has nobody's words", async () => {
-  const one = model(form(dot, { page: "Secret words" }), form(dot), { answer: "good" })
+  const one = model(form(dot, { page: "Secret words" }), form(dot), "A grey dot.", { answer: "good" })
   assert.ok(await drawIdea(one, "A bigger button.", pages))
   assert.match(one.asked[1]!.text, /isn't the name of a page/)
   assert.equal(one.asked[1]!.picture, null)

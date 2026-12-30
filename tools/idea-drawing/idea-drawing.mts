@@ -1,7 +1,7 @@
 // Draws an idea in pencil on the app's real page, so whoever sent it can see whether it was understood. A model with no
 // tools fills in a form saying which marks go where, and a program checks the form and draws it, so the page under the
 // pencil is always the app's own. The model then looks at what came out, and draws it again if somebody couldn't read it.
-import { check, looks, prompt, read } from "./form.mjs"
+import { check, glance, looks, prompt, read } from "./form.mjs"
 import { draw } from "./pencil.mjs"
 
 export { readPages } from "./pages.mjs"
@@ -34,7 +34,8 @@ export async function drawIdea({ ask, log }: Drawer, idea: string, pages: Record
     if (wrong.length === 0) {
       if (given.answer !== "drawing") return null
       const { screen, alone } = draw(given, pages[given.page])
-      const look = read(await ask(looks(idea, given.says), screen))
+      const seen = await ask(glance, screen)
+      const look = read(await ask(looks(idea, given.says, seen.slice(0, 1000)), screen))
       if (look?.answer === "good") return { screen, alone, says: given.says }
       if (look?.answer === "never") {
         log("A drawing wasn't fit to show")
