@@ -1,5 +1,5 @@
 {
-  "generator": "ouro-actions 1.18.7",
+  "generator": "ouro-actions 1.18.13",
   "set": "mail-control",
   "tool": "mail-control",
   "actions": [
