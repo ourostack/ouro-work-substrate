@@ -333,7 +333,7 @@ export class BoardHandler {
     const address = (picture: string) => `${url.origin}/v1/boards/${app}/pictures/${picture}.png`
     const done = () => Response.json({ ok: true })
     // One that fails half way leaves nothing changed.
-    const write = (change: () => void) => this.state.storage.transactionSync(change)
+    const write = <T>(change: () => T) => this.state.storage.transactionSync(change)
     const page = (find: string) => Response.json({ open: board.open, readBy: READ_BY, ...board.page(viewer, find, address) })
     const back = (idea: string) => Response.json(board.one(idea, viewer, address))
 
@@ -383,7 +383,8 @@ export class BoardHandler {
         return back(id)
       case "PUT ideas/words": {
         const words = parseWords(await readJson(request))
-        write(() => board.changeWords(id, person(), words))
+        // Refused out here, because refusing inside would undo what it wrote.
+        if (write(() => board.changeWords(id, person(), words)) === "not_here") throw new BoardError(404, "not_found", "no such idea of yours")
         return back(id)
       }
       case "DELETE ideas":

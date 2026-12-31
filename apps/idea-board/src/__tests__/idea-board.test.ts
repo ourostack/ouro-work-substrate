@@ -37,7 +37,19 @@ function service({ appKey, github, boards }: { appKey?: string; github?: Fetch; 
       return typeof reply === "function" ? reply() : { choices: [{ message: { content: typeof reply === "string" ? reply : JSON.stringify(reply) } }] }
     },
   }
-  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync: (change) => change() } }, ai, appKey, () => time, github, boards)
+  /** Like the real one, it undoes everything when the change throws. */
+  const transactionSync = <T>(change: () => T): T => {
+    sql.exec("SAVEPOINT change")
+    try {
+      return change()
+    } catch (error) {
+      sql.exec("ROLLBACK TO change")
+      throw error
+    } finally {
+      sql.exec("RELEASE change")
+    }
+  }
+  const handler = new BoardHandler({ storage: { sql, setAlarm: async (at) => { alarms.push(at) }, transactionSync } }, ai, appKey, () => time, github, boards)
   // The other apps' boards, with nothing on them.
   const quiet = { fetch: async () => Response.json({ untold: false }) }
   const env: IdeaBoardEnv = { IDEA_BOARDS: { idFromName: (name: string) => name, get: (name: unknown) => name === "rehearsal" ? handler : quiet }, AI: ai, IDEAS_AGENT_TOKEN: "agents-only" }
@@ -145,6 +157,20 @@ describe("sending an idea", () => {
     const late = await call("PUT", `/ideas/${BRICK}/words`, "ann", { words: "a duck" })
     expect(late.status).toBe(409)
     expect(await late.json()).toMatchObject({ code: "answered" })
+  })
+
+  it("refuses an idea that arrives after its new words did, and leaves other people's alone", async () => {
+    const { send, page, call } = service()
+    const old = { id: BRICK, words: "a brick" }
+    expect((await call("PUT", `/ideas/${BRICK}/words`, "ann", { words: "a red brick" })).status).toBe(404)
+    await send("ann", "red", "a red brick")
+    expect((await call("POST", "/ideas", "ann", old)).status).toBe(410)
+    expect((await page("ann")).yours).toMatchObject([{ id: ideaId("red") }])
+
+    await send("bob", "wall", "a wall")
+    expect((await call("PUT", `/ideas/${ideaId("wall")}/words`, "ann", { words: "no wall" })).status).toBe(404)
+    expect((await call("POST", "/ideas", "bob", { id: ideaId("wall"), words: "a wall" })).status).toBe(200)
+    expect((await page("bob")).yours).toMatchObject([{ words: "a wall" }])
   })
 
   it("asks only the sender whether it's what they meant, and builds on yes", async () => {

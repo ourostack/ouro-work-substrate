@@ -72,7 +72,7 @@ A refusal is `{"ok": false, "code", "error"}`:
 | 409 | `no_news` | Turning on news for an app whose server doesn't take it yet |
 | 409 | `not_asked` | "Yes, that!" when nothing was asked |
 | 409 | `yours` | Reporting their own idea |
-| 410 | `taken_back` | Sending an idea again after taking it back |
+| 410 | `taken_back` | Sending an idea after taking it back, or after a 404 for its new words. Those go out as a new idea, so an old Send that's still on its way can't add it twice |
 | 413 | `too_big` | A body over 2,000,000 bytes |
 
 Words can be 2,000 characters, and a photo 1,900,000 characters of base64.
