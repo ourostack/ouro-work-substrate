@@ -2,7 +2,8 @@ import { generateKeyPairSync, sign } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
-import { BOARDS, type BoardConfig } from "../boards"
+import { CONTACT, MAX_LINE } from "../agents"
+import { BOARDS, type BoardConfig, type OwnIdea } from "../boards"
 import { forgetKeys, type Fetch } from "../github"
 import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
@@ -516,6 +517,125 @@ describe("the page", () => {
     expect((await page("bob")).others).toEqual([])
     await ok("POST", `/ideas/${BRICK}/report`, "bob")
     expect((await call("POST", `/ideas/${BRICK}/report`, "cat")).status).toBe(404)
+  })
+})
+
+describe("the app's own ideas", () => {
+  const HAT: OwnIdea = { id: ideaId("hat"), words: "a hat for him", line: "He'd wear it on Sundays.", job: JOB }
+  const SONG: OwnIdea = { id: ideaId("song"), words: "a song", job: JOB }
+  const SHOES: OwnIdea = { id: ideaId("shoes"), words: "shoes for him", since: "1.2", at: { spot: "wheel.shoes", name: "his shoes" } }
+  const start = (own: OwnIdea[]) => service({ boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: false, own } } })
+
+  it("are there from the start, in our order, with nobody behind them", async () => {
+    const { page, want, call, board } = start([SHOES, SONG, HAT])
+    const shown = { answer: null, drawing: null, wanted: false, count: null, canReport: false, unseen: false, update: false }
+    expect(await page(null, "?version=1.2")).toMatchObject({ yours: [], more: false, new: null, others: [
+      { ...shown, id: SHOES.id, words: "shoes for him", line: null, place: "in", spot: "wheel.shoes" },
+      { ...shown, id: SONG.id, words: "a song", line: null, place: "idea", spot: null },
+      { ...shown, id: HAT.id, words: "a hat for him", line: "He'd wear it on Sundays.", place: "idea", spot: null },
+    ] })
+    expect((await page("bob", "?version=1.2")).new).toEqual({ id: SHOES.id, spot: "wheel.shoes", name: "his shoes" })
+    // The first to want one is alone, and the second hears of one other. We're never counted.
+    expect(await want("bob", "hat")).toMatchObject({ wanted: true, count: null })
+    expect(await want("cat", "hat")).toMatchObject({ count: 1 })
+    await want("bob", "hat", false)
+    await want("cat", "hat", false)
+    board.letGo()
+    expect((await page("bob")).others).toHaveLength(3)
+    // Nobody can take one over by sending its id.
+    expect((await call("POST", "/ideas", "bob", { id: HAT.id, words: "mine" })).status).toBe(404)
+  })
+
+  it("follow the list: once each, corrected, and gone when they leave it", async () => {
+    const { page, board, send, say, read, next } = start([SONG, HAT])
+    await page(null)
+    expect(board.keepOwn([SONG, HAT])).toBe(false)
+    expect(board.keepOwn([SONG, { ...HAT, words: "a big hat for him", line: undefined }])).toBe(false)
+    expect((await page(null)).others).toMatchObject([{ words: "a song" }, { words: "a big hat for him", line: null }])
+    // Somebody else asks for the same, and keeps it when ours goes.
+    await send("ann", "same", "put a hat on him")
+    await read()
+    expect((await next()).beside.map(({ words }) => words)).toEqual([`a song: ${JOB.title}`, `a big hat for him: ${JOB.title}`])
+    expect(await say(ideaId("same"), { say: "same", as: HAT.id })).toBe(true)
+    expect(board.keepOwn([])).toBe(true)
+    expect(await page("ann")).toMatchObject({ yours: [{ words: "put a hat on him", state: "yes" }], others: [] })
+    expect((await page(null)).others).toMatchObject([{ words: "a big hat for him" }])
+    // One that's in goes at once, and where one opens can be put right.
+    expect(board.keepOwn([SHOES])).toBe(true)
+    board.keepOwn([{ ...SHOES, at: { spot: "wheel", name: "shoes" } } as OwnIdea])
+    expect((await page("bob", "?version=1.2")).new).toEqual({ id: SHOES.id, spot: "wheel", name: "shoes" })
+    board.keepOwn([{ id: SHOES.id, words: "shoes", since: "1.2" }])
+    expect((await page("bob", "?version=1.2")).others).toContainEqual(expect.objectContaining({ words: "shoes", spot: null }))
+    board.keepOwn([])
+    expect((await page(null, "?version=1.2")).others).toMatchObject([{ words: "a big hat for him" }])
+  })
+
+  it("stay for whoever wants one that left the list, and stay down once they're turned down", async () => {
+    const { page, want, board, sql } = start([HAT])
+    await want("bob", "hat")
+    board.keepOwn([])
+    expect((await page("bob")).others).toMatchObject([{ words: "a hat for him", wanted: true }])
+    // Listed again meanwhile, it's ours again.
+    expect(board.keepOwn([HAT])).toBe(false)
+    await want("bob", "hat", false)
+    board.letGo()
+    expect((await page("bob")).others).toHaveLength(1)
+    await want("bob", "hat")
+    board.keepOwn([SONG])
+    await want("bob", "hat", false)
+    board.letGo()
+    expect((await page("bob")).others).toMatchObject([{ words: "a song" }])
+    sql.exec("UPDATE ideas SET state = 'no' WHERE id = ?", SONG.id)
+    board.letGo()
+    expect(board.keepOwn([SONG])).toBe(false)
+    expect((await page("bob")).others).toEqual([])
+  })
+
+  it("still tell whoever wanted one that it's in, though it has left the list", async () => {
+    const { page, want, board, unseen } = start([HAT])
+    await want("bob", "hat")
+    board.building(HAT.id)
+    board.isIn(HAT.id, null, null)
+    board.keepOwn([])
+    expect(await unseen("bob")).toMatchObject([{ words: "a hat for him", place: "in" }])
+    await want("bob", "hat", false)
+    board.keepOwn([])
+    expect((await page("bob")).others).toEqual([])
+  })
+
+  it("come back after an older version of this took them down", async () => {
+    const { page, board, sql } = start([HAT])
+    await page(null)
+    for (const table of ["ideas", "jobs"]) sql.exec(`DELETE FROM ${table}`)
+    expect(board.keepOwn([HAT])).toBe(true)
+    expect((await page(null)).others).toMatchObject([{ words: "a hat for him" }])
+  })
+
+  it("never get in the way of anybody's own idea", async () => {
+    const { send, page, board } = start([])
+    await send("ann", "hat", "a hat with a feather")
+    expect(board.keepOwn([HAT])).toBe(false)
+    expect((await page("ann")).yours).toMatchObject([{ words: "a hat with a feather", state: "sent" }])
+    expect((await page(null)).others).toEqual([])
+    // A mistake in the list is logged, and the board works.
+    const broken = start([{ ...HAT, words: {} as string }])
+    expect((await broken.page(null)).others).toEqual([])
+    expect(output.join("")).toContain("own_failed")
+  })
+
+  it("read like one of ours in every app, and fit the screens", () => {
+    for (const { own = [] } of Object.values(BOARDS)) {
+      expect(new Set(own.map(({ id }) => id)).size).toBe(own.length)
+      for (const idea of own) {
+        expect(idea.id).toMatch(/^[0-9A-Za-z][0-9A-Za-z.-]{15,63}$/)
+        // "I" and "me" would make it sound as if somebody had sent it.
+        expect(idea.words).not.toMatch(/\b(I|me|my|mine)\b/i)
+        expect((idea.line ?? "").length).toBeLessThanOrEqual(MAX_LINE)
+        for (const said of [idea.words, idea.line ?? "", ...("job" in idea ? [idea.job.title, idea.job.body] : [idea.at?.name ?? ""])]) expect(said).not.toMatch(CONTACT)
+        if ("job" in idea) expect(idea.job.title.length).toBeLessThanOrEqual(120)
+        else expect(idea.at?.name.length ?? 0).toBeLessThanOrEqual(60)
+      }
+    }
   })
 })
 
@@ -1045,7 +1165,7 @@ describe("a yes becomes an issue", () => {
   interface Fake { number: number; title: string; body: string | null; state: string; state_reason?: string; assignees: string[]; touched: number; comments?: unknown[]; events?: unknown[] }
 
   /** An app's issues at GitHub. `fail` answers a call with a status, or does it and loses the reply. */
-  function building() {
+  function building(own?: OwnIdea[]) {
     const issues: Fake[] = []
     /** Where our agents are told that something is stuck. */
     const stuck: Fake[] = []
@@ -1091,7 +1211,7 @@ describe("a yes becomes an issue", () => {
       const from = (Number(page) - 1) * Number(per_page)
       return reply(issues.filter(({ touched }) => touched >= Date.parse(since!)).slice(from, from + Number(per_page)))
     }
-    const made = service({ appKey: pem, github, boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true } } })
+    const made = service({ appKey: pem, github, boards: { rehearsal: { owner: "Ari", repo: "ourostack/duck", builds: true, ...(own ? { own } : {}) } } })
     clock = made.now
     const yes = async (who: string, name: string, given: Partial<Extract<Answer, { say: "yes" }>> = {}, words = "a brick") => {
       await made.send(who, name, words)
@@ -1121,6 +1241,28 @@ describe("a yes becomes an issue", () => {
     expect(snake!.body).not.toMatch(/hiss/)
     expect(plain!.body).toContain("**Waiting for it:** 1 person\n")
     expect(output.join("")).not.toMatch(/Elm|hiss/)
+  })
+
+  it("builds one of the app's own like any yes, and never says somebody asked for it", async () => {
+    const it = building([{ id: ideaId("hat"), words: "a hat for him", job: JOB }])
+    await it.page(null)
+    expect(it.alarms.at(-1)).toBe(it.now())
+    await it.read()
+    expect(it.issues).toHaveLength(1)
+    const { title, body } = it.issues[0]!
+    expect(title).toBe(JOB.title)
+    expect(body).toMatch(/^Show it where the day would be\.\n\n\*\*Waiting for it:\*\* nobody yet\n/)
+    expect(body).toContain("This is one of our own ideas")
+    expect(body).not.toContain("Somebody asked")
+    // It's open for as long as it's in the list, whoever comes and goes.
+    await it.want("bob", "hat")
+    await it.want("bob", "hat", false)
+    it.pass(HOUR)
+    await it.read()
+    expect(it.issues).toMatchObject([{ state: "open" }])
+    expect(it.board.keepOwn([])).toBe(true)
+    await it.read()
+    expect(it.issues).toMatchObject([{ state: "closed", state_reason: "not_planned" }])
   })
 
   it("waits up to an hour for a drawing, and shows it to whoever builds it", async () => {

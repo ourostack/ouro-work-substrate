@@ -3,6 +3,7 @@
 // Nobody but its sender sees an idea until it's answered and on the board. A person is only ever the SHA-256 of the
 // random id their app made, and never leaves this file. Every step can run twice.
 import { createHash, randomUUID } from "node:crypto"
+import type { OwnIdea } from "./boards"
 import type { Read, ToRead } from "./reader"
 
 /** The part of Cloudflare's `SqlStorage` the board uses. */
@@ -150,6 +151,8 @@ export interface ToBuild {
   drawing: string | null
   bug: boolean
   people: number
+  /** One of the app's own, which nobody asked for. */
+  own: boolean
   /** Set once an issue was asked for and its number never came back. */
   key: string | null
   begun: number | null
@@ -286,11 +289,60 @@ export class Board {
     sql.exec("CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value) WITHOUT ROWID")
     // Who can't send any more. It outlives everything else of theirs, or deleting would undo it.
     sql.exec("CREATE TABLE IF NOT EXISTS stopped (person TEXT PRIMARY KEY) WITHOUT ROWID")
+    // The app's own ideas, from boards.ts. One stays here when it's turned down, so it isn't put up again.
+    sql.exec("CREATE TABLE IF NOT EXISTS own (idea TEXT PRIMARY KEY) WITHOUT ROWID")
     // Ids only, so a Send that arrives after its idea was taken back can't put it back.
     sql.exec("CREATE TABLE IF NOT EXISTS gone (id TEXT PRIMARY KEY) WITHOUT ROWID")
     // An idea sent before this board could read is read now.
     sql.exec(`INSERT OR IGNORE INTO to_read (idea, tries, bad, next_at) SELECT id, 0, 0, sent_at FROM ideas
       WHERE state = 'sent' AND joined_to IS NULL AND id NOT IN (SELECT idea FROM forms)`)
+  }
+
+  // The app's own ideas
+
+  /**
+   * Puts up what's new in the app's own list, corrects the words and where one opens, and takes down what has left it,
+   * unless somebody wants that. Says whether any came or went. Run it in a transaction.
+   */
+  keepOwn(ideas: readonly OwnIdea[]): boolean {
+    const held = new Set(([...this.sql.exec("SELECT idea FROM own")] as { idea: string }[]).map(({ idea }) => idea))
+    let changed = false
+    ideas.forEach((idea, index) => {
+      const { id, words, line = null } = idea
+      const [version, spot, name] = "job" in idea ? [null, null, null] : [idea.since, idea.at?.spot ?? null, idea.at?.name ?? null]
+      held.delete(id)
+      const [there] = this.rows("id = ?", id)
+      if (there) {
+        // A phone sent something under this id first, so it's theirs.
+        if (there.person !== null) return
+        this.sql.exec("UPDATE ideas SET board_words = ?, line = ? WHERE id = ?", words, line, id)
+        if (version !== null) this.sql.exec("UPDATE ideas SET in_spot = ?, in_name = ? WHERE id = ?", spot, name, id)
+      } else {
+        // Newest first is how the page goes, so the list keeps its order there.
+        const at = this.now() - index
+        this.sql.exec(
+          "INSERT INTO ideas (id, board_words, line, state, round, bug, sent_at, moved_at, in_version, in_spot, in_name) VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?)",
+          id, words, line, version === null ? "idea" : "in", at, at, version, spot, name,
+        )
+        if ("job" in idea) this.sql.exec("INSERT INTO jobs (idea, title, body) VALUES (?, ?, ?)", id, idea.job.title, idea.job.body)
+        changed = true
+      }
+      this.sql.exec("INSERT OR IGNORE INTO own (idea) VALUES (?)", id)
+    })
+    for (const id of held) {
+      const [row] = this.rows("id = ? AND state = 'in'", id)
+      // They may not have heard yet that it's in.
+      if (row && this.people(id) > 0) continue
+      this.sql.exec("DELETE FROM own WHERE idea = ?", id)
+      if (row) this.remove(row)
+      changed = true
+    }
+    this.letGo()
+    return changed
+  }
+
+  private isOwn(id: string): boolean {
+    return [...this.sql.exec("SELECT 1 FROM own WHERE idea = ?", id)].length > 0
   }
 
   // What an app does
@@ -669,9 +721,9 @@ export class Board {
     return at === null ? null : at + DAY_MS
   }
 
-  /** What its sender took back and nobody else wants any more. */
+  /** What its sender took back and nobody else wants any more. The app's own never had a sender. */
   private left(): Row[] {
-    return this.rows("person IS NULL AND state IN ('idea', 'building', 'no')").filter(({ id }) => this.people(id) === 0)
+    return this.rows("person IS NULL AND state IN ('idea', 'building', 'no') AND id NOT IN (SELECT idea FROM own)").filter(({ id }) => this.people(id) === 0)
   }
 
   /** Those are deleted, and their issues are closed. */
@@ -702,13 +754,13 @@ export class Board {
   private unopened(): ToBuild[] {
     return this.rows("state = 'idea' AND joined_to IS NULL AND id IN (SELECT idea FROM jobs) AND id NOT IN (SELECT idea FROM issues WHERE number IS NOT NULL AND idea IS NOT NULL) ORDER BY moved_at, id").map((row) => {
       const [begun] = [...this.sql.exec("SELECT key, begun FROM issues WHERE idea = ?", row.id)] as { key: string; begun: number }[]
-      return { id: row.id, job: this.job(row.id)!, drawing: row.drawing, bug: row.bug === 1, people: this.people(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
+      return { id: row.id, job: this.job(row.id)!, drawing: row.drawing, bug: row.bug === 1, people: this.people(row.id), own: this.isOwn(row.id), key: begun?.key ?? null, begun: begun?.begun ?? null }
     })
   }
 
   /** Says no when the idea was taken back or taken off while others were being opened. */
   opening(id: string, key: string): boolean {
-    if (this.rows("id = ? AND state = 'idea' AND joined_to IS NULL", id).length === 0 || this.people(id) === 0) return false
+    if (this.rows("id = ? AND state = 'idea' AND joined_to IS NULL", id).length === 0 || (this.people(id) === 0 && !this.isOwn(id))) return false
     this.sql.exec("INSERT INTO issues (key, idea, begun) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET begun = excluded.begun", key, id, this.now())
     return true
   }
