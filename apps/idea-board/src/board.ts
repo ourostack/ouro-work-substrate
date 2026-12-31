@@ -330,21 +330,27 @@ export class Board {
   }
 
   /** New words replace the old ones and go round again. A picture that came with them stays. */
-  changeWords(sent: string, person: string, words: string): void {
+  changeWords(sent: string, person: string, words: string): "changed" | "not_here" {
     this.maySend(person)
     const parts = this.partsOf(sent)
-    if (parts.length > 0 && parts.map((part) => part.words).join(" ") === squash(words)) return
+    if (parts.length === 0 && this.rows("id = ?", sent).length === 0) {
+      // Its first Send may still be on the way. The phone sends the new words as a new idea, so the old ones mustn't land beside it.
+      this.markGone(sent)
+      return "not_here"
+    }
+    if (parts.length > 0 && parts.map((part) => part.words).join(" ") === squash(words)) return "changed"
     // Changing what was split replaces every part that has no answer yet.
     const open = parts.filter((part) => part.person === person && CAN_CHANGE.includes(part.state))
     const row = open[0] ?? this.own(sent, person)
     for (const part of open.slice(1)) this.remove(part)
     const { id } = row
-    if (row.words === words) return
+    if (row.words === words) return "changed"
     if (row.joined_to === null && !CAN_CHANGE.includes(row.state)) {
       throw new BoardError(409, "answered", "that idea has its answer, so send the new words as a new idea")
     }
     if (row.joined_to === null) this.release(id)
     this.restart(id, words)
+    return "changed"
   }
 
   /** "Yes, that!" */
