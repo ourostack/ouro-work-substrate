@@ -11,7 +11,7 @@ export interface BoardConfig {
 }
 
 export const BOARDS: Record<string, BoardConfig> = {
-  poopalz: { owner: "Ari", repo: "ourostack/poopalz", builds: true },
+  poopalz: { owner: "Ari", repo: "ourostack/poopalz", builds: true, news: "https://api.poopalz.com/v1/ideas/news" },
   // Off until Ouro Idea Boards is let into the app's repository, or a yes would be stuck.
   drift: { owner: "Ari", repo: "ourostack/drift-remote", builds: false },
   // Made-up ideas only: what screens are built against. Nothing here is built, because the issues would be real.
