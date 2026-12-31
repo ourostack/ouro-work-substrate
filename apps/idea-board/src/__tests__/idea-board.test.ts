@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto"
 import { DatabaseSync } from "node:sqlite"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Board, hasVersion, isCutOf, PAGE, personFor, type Answer, type Job, type Other, type Page, type SqlLike, type Waiting, type Yours } from "../board"
-import type { BoardConfig } from "../boards"
+import { BOARDS, type BoardConfig } from "../boards"
 import { forgetKeys, type Fetch } from "../github"
 import { BoardHandler, createIdeaBoardWorker, MAX_BODY_BYTES, MAX_DRAWING_BYTES, MAX_WORDS, type IdeaBoardEnv } from "../worker"
 
@@ -771,7 +771,7 @@ describe("what our agents do", () => {
     expect((await worker.fetch(new Request("https://ideas.example.test/v1/agents/boards"), env)).status).toBe(401)
     expect((await us("GET", "/rehearsal/waiting", undefined, "x")).status).toBe(401)
     expect((await us("GET", "")).status).toBe(200)
-    expect(await (await us("GET", "")).json()).toMatchObject({ boards: [{ app: "poopalz", owner: "Ari", builds: true }, { app: "rehearsal", owner: "Ari", builds: false }] })
+    expect(await (await us("GET", "")).json()).toMatchObject({ boards: Object.entries(BOARDS).map(([app, { owner, builds }]) => ({ app, owner, builds })) })
     for (const path of ["/nowhere/waiting", "/rehearsal/other", "/toString/waiting"]) expect((await us("GET", path)).status, path).toBe(path === "/rehearsal/other" ? 400 : 404)
     expect((await us("GET", `/rehearsal/ideas/${BRICK}`)).status).toBe(404)
     delete env.IDEAS_AGENT_TOKEN
@@ -1711,7 +1711,7 @@ describe("a yes becomes an issue", () => {
     vi.spyOn(it.board, "untold").mockImplementationOnce(() => { throw new Error("broken") })
     expect(await health(it)).toMatchObject([503, { stuck: ["rehearsal"] }])
     const gone = { ...it, env: { ...it.env, IDEA_BOARDS: { idFromName: (name: string) => name, get: () => ({ fetch: async () => { throw new Error("gone") } }) } } }
-    expect(await health(gone)).toMatchObject([503, { stuck: ["poopalz", "rehearsal"] }])
+    expect(await health(gone)).toMatchObject([503, { stuck: Object.keys(BOARDS) }])
   })
 
   it("asks GitHub about each person once, and only about a few", async () => {
