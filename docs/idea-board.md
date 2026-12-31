@@ -14,6 +14,17 @@ Base URL: `https://ideas.ouro.bot`. `GET /health` answers `{"ok": true, "service
 
 Add it to `BOARDS` in `apps/idea-board/src/boards.ts` with the person who owns its decisions. `builds` says whether a yes becomes an issue in its `repo`; the GitHub App Ouro Idea Boards has to be let into that repository first. `rehearsal` is for made-up ideas and has `builds` off, because the issues would be real: build screens against it. `news` is where on the app's own server its people's [notifications](#telling-people-on-their-phones) go; without it nobody is told on their phone.
 
+### Its own first few ideas
+
+So that nobody meets an empty board, `own` in `boards.ts` is a short list of the app's own ideas, in our own words. They go up with the next deploy, in the order they're listed. Nothing on the board says they're ours, and nothing makes them look like anybody else's: nobody is counted for one, so the first person to want it is told of no others, and the app doesn't offer to report it.
+
+- **To be built**: give it a `job`. It becomes an issue in the app's repository straight away, and gets built like any yes. So list only what we want, and what no open issue has already.
+- **In the app already**: give it `since`, the version it came in, and `at`, the `IdeasSpot` it opens at, once somebody has seen it working there. Start with one of these, because the top of the board is what's in.
+
+Write them as the app would, about the thing or to "you". "I" and "me" sound as if somebody had sent it. Change the words in the list, or where one opens, and it changes on the board. Its `job` or `since` is fixed once it's up: after that its issue is what counts. Take one out and it goes from there with its issue, unless somebody wants it by then: it stays for them until they don't. One that was turned down stays down.
+
+If something's wrong with a deploy, fix it forward. An older version of this Worker doesn't know these ideas, so within minutes it would take them down and close their issues, and the next deploy would open new ones.
+
 ## Contract (v1)
 
 Everything below is under `/v1/boards/<app>`. Send the phone's id as `Authorization: Bearer <id>`: 32 to 128 letters, digits, `-` or `_`. Reading the page works without one, for a phone that has never sent or wanted anything. Every other call but `find` answers 401 without it.

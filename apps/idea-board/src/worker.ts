@@ -193,6 +193,8 @@ function parseSeen({ ideas }: Record<string, unknown>): [string, State][] {
 /** One app's board over HTTP. */
 export class BoardHandler {
   readonly board: Board
+  /** Whether the app's own ideas have been looked at since this started, which a deploy makes it do again. */
+  private hasOwn = false
 
   /** `appKey` is the GitHub App's private key. */
   constructor(
@@ -279,12 +281,25 @@ export class BoardHandler {
     const [app, ...rest] = (agent ? path.slice(1) : path) as [string, ...string[]]
     try {
       this.board.app = app
+      if (!this.hasOwn) {
+        this.hasOwn = true
+        await this.keepOwn(app)
+      }
       const response = agent ? await this.agent(request, rest) : await this.handle(request, url, app, rest)
       if (request.method !== "GET") await this.wake()
       logEvent({ component: "idea-board", event: "request", message: "idea board request", meta: { app, ...(agent ? { agent } : {}), method: request.method, what: rest[2] !== undefined && rest[0] === "ideas" ? rest[2] : rest[0] ?? "page" } })
       return response
     } catch (error) {
       return rejected(error, app)
+    }
+  }
+
+  /** Whatever is wrong with our own list, people's ideas go on. */
+  private async keepOwn(app: string): Promise<void> {
+    try {
+      if (this.state.storage.transactionSync(() => this.board.keepOwn(this.boards[app]?.own ?? []))) await this.wake()
+    } catch (error) {
+      logEvent({ level: "error", component: "idea-board", event: "own_failed", message: "the app's own ideas couldn't be put up", meta: { app, reason: String(error) } })
     }
   }
 
